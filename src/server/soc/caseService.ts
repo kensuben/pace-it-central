@@ -1,0 +1,302 @@
+import { z } from "zod";
+
+import type { Prisma, SocCaseStatus } from "../../generated/prisma/client";
+import { getPrismaClient } from "../db/client";
+import { AppError } from "../errors";
+
+import { createCaseTicket } from "./vigilEngine";
+
+type Db = Prisma.TransactionClient;
+
+export interface Actor {
+  id: string;
+  username: string;
+}
+
+const CASE_STATUSES = ["OPEN", "INVESTIGATING", "NEEDS_APPROVAL", "CONTAINED", "RESOLVED", "CLOSED"] as const;
+const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
+const STATUS_RANK: Record<SocCaseStatus, number> = {
+  OPEN: 0,
+  INVESTIGATING: 1,
+  NEEDS_APPROVAL: 1,
+  CONTAINED: 2,
+  RESOLVED: 3,
+  CLOSED: 4,
+};
+const userSummary = { select: { id: true, username: true, name: true, role: true } } as const;
+const id = z.string().min(1).max(64);
+
+export const listCasesSchema = z.object({
+  status: z.enum(CASE_STATUSES).optional(),
+  severity: z.enum(SEVERITIES).optional(),
+  search: z.string().trim().max(200).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export const createCaseSchema = z.object({
+  title: z.string().trim().min(3).max(200),
+  summary: z.string().trim().max(4000).optional(),
+  severity: z.enum(SEVERITIES),
+  deviceInstanceId: id.optional(),
+  assetProfileId: id.optional(),
+  alertIds: z.array(id).max(100).default([]),
+});
+
+export const updateCaseSchema = z
+  .object({
+    // NEEDS_APPROVAL is owned by the approval workflow.
+    status: z.enum(["OPEN", "INVESTIGATING", "CONTAINED", "RESOLVED", "CLOSED"]).optional(),
+    assignedToId: id.nullable().optional(),
+    note: z.string().trim().min(1).max(4000).optional(),
+  })
+  .refine((value) => Object.values(value).some((item) => item !== undefined), "Nothing to update.");
+
+export const decisionSchema = z.object({
+  decision: z.enum(["APPROVE", "REJECT"]),
+  note: z.string().trim().max(2000).optional(),
+});
+
+export function parseInput<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const path = issue?.path.join(".");
+    throw new AppError("INVALID_REQUEST", `${path ? `${path}: ` : ""}${issue?.message ?? "Invalid input."}`, 400);
+  }
+  return result.data;
+}
+
+function audit(db: Db, actor: Actor, action: string, entityType: string, entityId: string, after: object) {
+  return db.auditLog.create({
+    data: {
+      actorId: actor.username.slice(0, 128),
+      actorUserId: actor.id,
+      action,
+      entityType,
+      entityId,
+      afterJson: after as Prisma.InputJsonValue,
+    },
+  });
+}
+
+export async function listCases(query: unknown) {
+  const { status, severity, search, page, limit } = parseInput(listCasesSchema, query);
+  const caseNumber = /^#?(\d{1,9})$/.exec(search ?? "")?.[1];
+  const where: Prisma.SocCaseWhereInput = {
+    status,
+    severity,
+    ...(search
+      ? {
+          OR: [
+            { title: { contains: search, mode: "insensitive" } },
+            { summary: { contains: search, mode: "insensitive" } },
+            ...(caseNumber ? [{ caseNumber: Number(caseNumber) }] : []),
+          ],
+        }
+      : {}),
+  };
+  const prisma = getPrismaClient();
+  const [items, total, pendingApprovals] = await Promise.all([
+    prisma.socCase.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        assignedTo: userSummary,
+        _count: { select: { alerts: true, approvals: { where: { status: "PENDING" } } } },
+      },
+    }),
+    prisma.socCase.count({ where }),
+    prisma.socApprovalAction.count({ where: { status: "PENDING" } }),
+  ]);
+  return { items, total, page, limit, pendingApprovals };
+}
+
+export async function getCase(caseId: string) {
+  const prisma = getPrismaClient();
+  const socCase = await prisma.socCase.findUnique({
+    where: { id: caseId },
+    include: {
+      assignedTo: userSummary,
+      alerts: { orderBy: { occurredAt: "desc" }, take: 200 },
+      runs: { orderBy: { startedAt: "desc" }, take: 50 },
+      approvals: { orderBy: { createdAt: "desc" }, include: { decidedBy: userSummary } },
+    },
+  });
+  if (!socCase) throw new AppError("NOT_FOUND", "Case not found.", 404);
+
+  const [device, asset, ticket, notes] = await Promise.all([
+    socCase.deviceInstanceId
+      ? prisma.deviceInstance.findUnique({
+          where: { id: socCase.deviceInstanceId },
+          include: { building: true, floor: true, zone: true, rack: true, model: true },
+        })
+      : null,
+    socCase.assetProfileId
+      ? prisma.assetProfile.findUnique({
+          where: { id: socCase.assetProfileId },
+          include: { owner: true, orgUnit: true, location: true },
+        })
+      : null,
+    socCase.ticketId ? prisma.itTicket.findUnique({ where: { id: socCase.ticketId } }) : null,
+    prisma.auditLog.findMany({
+      where: { entityType: "SocCase", entityId: caseId, action: "SOC_CASE_NOTE" },
+      orderBy: { timestamp: "desc" },
+      take: 100,
+    }),
+  ]);
+  return {
+    ...socCase,
+    device,
+    asset,
+    ticket,
+    notes: notes.map((entry) => ({
+      id: entry.id,
+      author: entry.actorId,
+      note: (entry.afterJson as { note?: string } | null)?.note ?? "",
+      createdAt: entry.timestamp,
+    })),
+  };
+}
+
+export async function createCase(body: unknown, actor: Actor) {
+  const { alertIds, ...data } = parseInput(createCaseSchema, body);
+  return getPrismaClient().$transaction(async (db) => {
+    if (data.deviceInstanceId && !(await db.deviceInstance.findUnique({ where: { id: data.deviceInstanceId } }))) {
+      throw new AppError("INVALID_REQUEST", "Unknown deviceInstanceId.", 400);
+    }
+    if (data.assetProfileId && !(await db.assetProfile.findUnique({ where: { id: data.assetProfileId } }))) {
+      throw new AppError("INVALID_REQUEST", "Unknown assetProfileId.", 400);
+    }
+    const socCase = await db.socCase.create({ data });
+    if (alertIds.length) {
+      const uniqueIds = [...new Set(alertIds)];
+      const { count } = await db.socAlertEvent.updateMany({
+        where: { id: { in: uniqueIds }, caseId: null, outcome: { not: "STILL_WORKING" } },
+        data: { caseId: socCase.id, outcome: "ON_CASE" },
+      });
+      if (count !== uniqueIds.length) {
+        throw new AppError("ALERT_UNAVAILABLE", "Some alerts are missing, already on a case or in triage.", 409);
+      }
+    }
+    await audit(db, actor, "SOC_CASE_CREATED", "SocCase", socCase.id, { ...data, alertIds });
+    return socCase;
+  });
+}
+
+/** Moves a case to a new status and keeps its alerts and approvals consistent. */
+async function applyStatus(db: Db, caseId: string, from: SocCaseStatus, to: SocCaseStatus) {
+  if (from === to) return;
+  const finished = STATUS_RANK[to] >= STATUS_RANK.RESOLVED;
+  const reopening = STATUS_RANK[to] < STATUS_RANK[from];
+  if (reopening && to !== "OPEN" && to !== "INVESTIGATING") {
+    throw new AppError("INVALID_TRANSITION", `A case cannot move from ${from} to ${to}.`, 409);
+  }
+  const now = new Date();
+  await db.socCase.update({
+    where: { id: caseId },
+    data: {
+      status: to,
+      ...(reopening ? { resolvedAt: null, closedAt: null } : {}),
+      ...(to === "RESOLVED" ? { resolvedAt: now } : {}),
+      ...(to === "CLOSED" ? { closedAt: now } : {}),
+      ...(to === "CLOSED" && STATUS_RANK[from] < STATUS_RANK.RESOLVED ? { resolvedAt: now } : {}),
+    },
+  });
+  if (finished) {
+    await db.socAlertEvent.updateMany({
+      where: { caseId, outcome: { notIn: ["EXCLUDED", "DISMISSED_NOISE", "RESOLVED_AUTO"] } },
+      data: { outcome: "CLOSED_HUMAN" },
+    });
+    await db.socApprovalAction.updateMany({ where: { caseId, status: "PENDING" }, data: { status: "EXPIRED" } });
+  } else if (reopening) {
+    await db.socAlertEvent.updateMany({ where: { caseId, outcome: "CLOSED_HUMAN" }, data: { outcome: "ON_CASE" } });
+  }
+}
+
+export async function updateCase(caseId: string, body: unknown, actor: Actor) {
+  const { status, assignedToId, note } = parseInput(updateCaseSchema, body);
+  await getPrismaClient().$transaction(async (db) => {
+    const current = await db.socCase.findUnique({ where: { id: caseId } });
+    if (!current) throw new AppError("NOT_FOUND", "Case not found.", 404);
+
+    if (assignedToId !== undefined) {
+      if (assignedToId) {
+        const user = await db.user.findUnique({ where: { id: assignedToId } });
+        if (!user?.isActive || (user.role !== "ADMIN" && user.role !== "SOC_ANALYST")) {
+          throw new AppError("INVALID_ASSIGNEE", "The assignee must be an active analyst or admin.", 400);
+        }
+      }
+      await db.socCase.update({ where: { id: caseId }, data: { assignedToId } });
+    }
+    if (status) await applyStatus(db, caseId, current.status, status);
+    if (status || assignedToId !== undefined) {
+      await audit(db, actor, "SOC_CASE_UPDATED", "SocCase", caseId, { from: current.status, status, assignedToId });
+    }
+    if (note) await audit(db, actor, "SOC_CASE_NOTE", "SocCase", caseId, { note });
+  });
+  return getCase(caseId);
+}
+
+export async function decideApproval(approvalId: string, body: unknown, actor: Actor) {
+  const { decision, note } = parseInput(decisionSchema, body);
+  return getPrismaClient().$transaction(async (db) => {
+    const approval = await db.socApprovalAction.findUnique({ where: { id: approvalId }, include: { case: true } });
+    if (!approval) throw new AppError("NOT_FOUND", "Approval not found.", 404);
+
+    const status = decision === "APPROVE" ? ("APPROVED" as const) : ("REJECTED" as const);
+    // Conditional update so two analysts cannot both decide (and execute) it.
+    const claimed = await db.socApprovalAction.updateMany({
+      where: { id: approvalId, status: "PENDING" },
+      data: { status, decidedById: actor.id, decisionNote: note ?? null, decidedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("ALREADY_DECIDED", "This action has already been decided or has expired.", 409);
+    }
+
+    let result: { status: string; executed: boolean; message: string; ticketId?: string };
+    if (status === "REJECTED") {
+      result = { status: "REJECTED", executed: false, message: "Rejected; no action was taken." };
+    } else if (approval.actionType === "CLOSE_CASE") {
+      await applyStatus(db, approval.caseId, approval.case.status, "CLOSED");
+      result = { status: "EXECUTED", executed: true, message: "The case was closed." };
+    } else if (approval.actionType === "CREATE_TICKET") {
+      const ticketId = await createCaseTicket(db, approval.case, actor.id);
+      result = { status: "EXECUTED", executed: true, message: "A ticket is linked to the case.", ticketId };
+    } else {
+      result = {
+        status: "QUEUED_MANUAL",
+        executed: false,
+        message:
+          "Approved and recorded. No automated executor is connected, so nothing was sent to Wazuh or any device; perform this action manually.",
+      };
+    }
+
+    await db.socApprovalAction.update({
+      where: { id: approvalId },
+      data: { executionResult: result, executedAt: result.executed ? new Date() : null },
+    });
+
+    // Once nothing is waiting on a human, the case and its alerts go back to normal work.
+    const pending = await db.socApprovalAction.count({ where: { caseId: approval.caseId, status: "PENDING" } });
+    if (pending === 0) {
+      await db.socCase.updateMany({
+        where: { id: approval.caseId, status: "NEEDS_APPROVAL" },
+        data: { status: "INVESTIGATING" },
+      });
+      await db.socAlertEvent.updateMany({
+        where: { caseId: approval.caseId, outcome: "NEEDS_YOU" },
+        data: { outcome: "ON_CASE" },
+      });
+    }
+    await audit(db, actor, `SOC_APPROVAL_${status}`, "SocApprovalAction", approvalId, {
+      caseId: approval.caseId,
+      actionType: approval.actionType,
+      note,
+      result,
+    });
+    return { id: approvalId, caseId: approval.caseId, status, executionResult: result };
+  });
+}
