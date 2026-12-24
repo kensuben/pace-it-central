@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { mapDrawingPage } from "@/server/services/pdfIngestionService";
@@ -7,6 +8,7 @@ export async function PATCH(
   context: { params: Promise<{ pageId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { pageId } = await context.params;
     const body = await request
       .json()

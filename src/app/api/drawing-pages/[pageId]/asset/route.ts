@@ -1,3 +1,4 @@
+import { requireAuth } from "@/server/auth";
 import { apiError } from "@/server/http/apiResponse";
 import { getDrawingPageAsset } from "@/server/services/pdfIngestionService";
 
@@ -22,6 +23,7 @@ export async function GET(
   context: { params: Promise<{ pageId: string }> },
 ) {
   try {
+    await requireAuth(request);
     const { pageId } = await context.params;
     const variant =
       new URL(request.url).searchParams.get("variant") === "thumbnail"

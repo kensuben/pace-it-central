@@ -1,3 +1,4 @@
+import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -22,6 +23,7 @@ export async function GET(
   context: { params: Promise<{ scenarioId: string }> },
 ) {
   try {
+    await requireAuth(_request);
     const { scenarioId } = await context.params;
     return apiSuccess(await getVisibleTopology(scenarioId));
   } catch (error) {
@@ -34,6 +36,7 @@ export async function PATCH(
   context: { params: Promise<{ scenarioId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { scenarioId } = await context.params;
     await updateTopologyPositions(scenarioId, await readJson(request));
     return apiSuccess({ saved: true });
