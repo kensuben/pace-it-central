@@ -1,0 +1,20 @@
+{
+  "name": "pace-it-central-claude-orchestrator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-phase Claude Agent SDK orchestrator for PACE IT Central Management (Digital Twin + Vigil AI SOC + ITAM/ITSM)",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "orchestrate": "tsx src/orchestrator.ts",
+    "dry-run": "tsx src/orchestrator.ts --dry-run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

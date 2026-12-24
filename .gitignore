@@ -24,3 +24,8 @@ next-env.d.ts
 # operating systems and editors
 .DS_Store
 *.swp
+
+# Claude Agent SDK orchestrator runtime artifacts
+tools/claude-orchestrator/node_modules/
+tools/claude-orchestrator/logs/
+tools/claude-orchestrator/state.json
