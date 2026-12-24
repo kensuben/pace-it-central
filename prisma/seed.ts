@@ -847,7 +847,47 @@ async function seedScenariosAndDevices(
   }
 }
 
+async function seedPlatform() {
+  await prisma.alertSource.upsert({
+    where: { key: "wazuh" },
+    create: { key: "wazuh", name: "Wazuh", type: "WAZUH" },
+    update: {},
+  });
+
+  // Mirrors soc-custom-rules.xml; each Wazuh rule ID belongs to exactly one rule.
+  const rules = [
+    { code: "SOC-BF-001", name: "SSH brute-force", category: "brute_force", severity: "HIGH", description: "SSH authentication failures indicating a possible brute-force attempt.", mitreTactic: "Credential Access", mitreTechnique: "Brute Force", mitreTechniqueId: "T1110", wazuhRuleIds: ["100300"], conditions: "Wazuh rule 100300 (child of 5716)", action: "Review the source IP and targeted accounts." },
+    { code: "SOC-AL-001", name: "Direct root login", category: "abnormal_login", severity: "CRITICAL", description: "A session was opened directly as root.", mitreTactic: "Privilege Escalation", mitreTechnique: "Valid Accounts: Local Accounts", mitreTechniqueId: "T1078.003", wazuhRuleIds: ["100401"], conditions: "Wazuh rule 100401 (child of 5501, user root)", action: "Confirm the login was authorised." },
+    { code: "SOC-FIM-001", name: "Account database modified", category: "file_integrity", severity: "CRITICAL", description: "/etc/passwd or /etc/shadow was modified.", mitreTactic: "Persistence", mitreTechnique: "Account Manipulation", mitreTechniqueId: "T1098", wazuhRuleIds: ["100500", "100501"], conditions: "Wazuh syscheck rules 100500 and 100501", action: "Compare account changes with approved change requests." },
+    { code: "SOC-PE-001", name: "Sudoers modified", category: "privilege_escalation", severity: "CRITICAL", description: "/etc/sudoers was modified.", mitreTactic: "Privilege Escalation", mitreTechnique: "Sudo and Sudo Caching", mitreTechniqueId: "T1548.003", wazuhRuleIds: ["100502"], conditions: "Wazuh syscheck rule 100502", action: "Verify the new sudo grants." },
+  ];
+  for (const rule of rules) {
+    // Create only, so administrator edits survive re-seeding.
+    await prisma.socRule.upsert({ where: { code: rule.code }, create: rule, update: {} });
+  }
+
+  const password = process.env.INITIAL_ADMIN_PASSWORD;
+  if (!password || password.length < 12) {
+    console.warn("Skipped the initial ADMIN user: set INITIAL_ADMIN_PASSWORD (at least 12 characters) and re-seed.");
+    return;
+  }
+  // Loaded on demand so seeding without an admin password needs no server sources.
+  const { hashPassword } = await import("../src/server/crypto");
+  await prisma.user.upsert({
+    where: { username: "admin" },
+    create: {
+      username: "admin",
+      email: (process.env.INITIAL_ADMIN_EMAIL ?? "admin@pace.local").toLowerCase(),
+      name: "Administrator",
+      role: "ADMIN",
+      passwordHash: hashPassword(password),
+    },
+    update: {},
+  });
+}
+
 async function main() {
+  await seedPlatform();
   const catalog = await seedCatalog();
   const location = await seedLocations();
   await seedScenariosAndDevices(location, catalog);

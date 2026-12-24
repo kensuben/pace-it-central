@@ -3,8 +3,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "PACE Smart Campus Digital Twin",
-  description: "Network digital twin for PACE Smart Campus 181 Cô Giang",
+  title: "PACE IT Central Management",
+  description: "SOC monitoring, network digital twin and IT asset management for PACE",
   icons: { icon: "/favicon.ico" },
 };
 
