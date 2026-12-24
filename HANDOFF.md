@@ -1,0 +1,123 @@
+# HANDOFF & Claude Agent SDK Instructions — PACE IT Central Management
+
+> **For the next agent / window opened at `C:\Users\nt.nhan\Documents\GitHub\pace-it-central`:**
+> Read this file (`HANDOFF.md`) and `tools/claude-orchestrator/README.md` first before running commands or modifying code.
+
+---
+
+## 1. Current Repository & Pipeline State
+- **Repo path**: `C:\Users\nt.nhan\Documents\GitHub\pace-it-central` (standalone clone from `pace-digitaltwin`, `origin` removed).
+- **Read-only legacy references (DO NOT modify)**:
+  - `C:\Users\nt.nhan\Documents\GitHub\pace-digitaltwin`
+  - `C:\Users\nt.nhan\Documents\GitHub\pace-soc`
+- **Active integration branch**: `feat/it-central-platform` (clean working tree).
+- **Base commits on `main`**:
+  - `7a50f76` — `chore: bootstrap pace-it-central with Claude Agent SDK orchestrator and 10 worker prompts`
+  - `26ebaf2` — `fix(orchestrator): use 'sonnet' alias by default and omit model when 'default'`
+- **Completed Phases**:
+  - **Phase 0 (`0-platform-foundation`)** — **MERGED** at `9b7b3f4` (`24 turns`, `$1.0447`).
+    - Passed full gate: `npm ci → npm run db:generate → npm run typecheck → npm run lint (--max-warnings=0) → npm test → npm run build`.
+    - Added `prisma/schema.prisma` (+487 lines), offline SQL migration (`562` lines), `prisma/seed.ts`, `src/lib/security.ts`, `src/lib/env.ts`, `src/server/crypto.ts`, `src/server/auth/{index,rbac,rateLimit,sessionCookie}.ts`, `src/proxy.ts`, `/login`, `/api/auth/{login,logout,me}`, 4-pillar `src/components/app-shell.tsx`, security headers in `next.config.ts`, and unit tests under `tests/unit/security/` & `tests/unit/auth/`.
+- **Resumable state**: `tools/claude-orchestrator/state.json` (gitignored) already records `0-platform-foundation` as `merged` and `phaseVerified[0] = true` (Run ID `2026-12-24T02-43-08-577Z`).
+- **Remaining Phases (9 workers)**:
+  - **Phase 1 (Parallel ×3)**: `1a-soc-wazuh-core`, `1b-vigil-ai-engine`, `1c-native-itam-backend`
+  - **Phase 2 (Parallel ×3)**: `2a-vigil-soc-ui`, `2b-device-soc-bridge`, `2c-native-itam-ui`
+  - **Phase 3 (Parallel ×2)**: `3a-glpi-jira-connectors`, `3b-admin-deploy-wazuh-infra`
+  - **Phase 4 (Sequential ×1)**: `4-e2e-security-release`
+
+---
+
+## 2. Approved Architecture Decisions (Do Not Re-ask)
+1. **Unified Platform**: Single Next.js `16.3.0` + React `19.2.8` + PostgreSQL 17 + Prisma `7.9.1` app built on `pace-digitaltwin`, organized into 4 navigation pillars in `AppShell`: **SOC Monitor · Digital Twin · IT Assets · Admin**.
+2. **Database & Secrets**:
+   - Shared **PostgreSQL 17 + Prisma 7** (`@prisma/adapter-pg`, `getPrismaClient()`) for Digital Twin, Auth/RBAC, Vigil AI Cases/Rules/Approvals, Native ITAM/ITSM, Device↔SOC Links, and `IntegrationConfig`.
+   - All secrets (`apiKey`, SMTP password, Wazuh credentials, GLPI/Jira tokens) stored in `IntegrationConfig.secretsEnc` using **AES-256-GCM** (`src/server/crypto.ts`).
+   - **Wazuh Indexer (OpenSearch)** only stores raw logs, alerts, and CVEs.
+3. **Authentication & RBAC**: Local Auth in PostgreSQL (`User`, `UserSession`, `scrypt` + `timingSafeEqual`, signed cookie + `src/proxy.ts`). 4 roles: `ADMIN`, `SOC_ANALYST`, `IT_ENGINEER`, `VIEWER`. Includes `/admin/users` CRUD. No SSO OIDC required yet.
+4. **Vigil-style Agentic AI SOC**:
+   - Interactive **Sankey Alert Flow** at `/soc` (left: Alert Sources starting with Wazuh via extensible `AlertSourceAdapter`; center: Vigil AI Engine; right: **9 outcomes** — `RESOLVED_AUTO`, `CLOSED_HUMAN`, `STILL_WORKING`, `ON_CASE`, `NEEDS_YOU`, `DISMISSED_NOISE`, `EXCLUDED`, `WAITING_TRIAGE`, `NOT_PICKED_UP`; footer: Ticket created / Paused / Stuck / Incidents).
+   - **Human-in-the-loop approvals** (`SocApprovalAction`) for impactful actions.
+   - **Multi-LLM Adapter** configurable in Admin Settings: **Anthropic Claude** + **Google Gemini** + **OpenAI-compatible / Ollama (on-prem)**.
+5. **1-1 Device ↔ SOC Bridge**: `DeviceSocLink` auto-matching `DeviceInstance` ↔ `Wazuh Agent` by MAC → IP → Hostname + manual link/unlink + Shadow IT detection + live `<DeviceSecurityPanel />` inside Digital Twin `/inventory/[deviceId]`.
+6. **Native ITAM/ITSM + External Connectors**: Native PostgreSQL models (`OrganizationUnit`, `Person`, `AssetProfile`, `Contract`, `SoftwareLicense`, `ItTicket`) plus pluggable **GLPI REST API** and **Jira Service Management / Assets** connectors (`ItamConnector` + `itamSyncWorker`).
+7. **Background Workers**: `pdfWorker` (existing), `socTriageWorker` (Phase 1B), `itamSyncWorker` (Phase 3A).
+
+---
+
+## 3. Claude Agent SDK Orchestrator Instructions
+
+### Environment Rules (Windows)
+- PowerShell ExecutionPolicy blocks `npm.ps1` / `npx.ps1` / `claude.ps1`. **Always run via `cmd /c "npm ..."`**.
+- `claude` CLI is installed at `C:\Users\nt.nhan\AppData\Roaming\npm\claude` (uses existing Claude CLI login; optionally set `$env:ANTHROPIC_API_KEY`).
+- Default model alias is **`sonnet`** (changed from `claude-sonnet-4-5` in `26ebaf2` because the older explicit ID returned a model access error). Use `--model default` if `sonnet` alias ever fails, or `--model opus` for harder tasks.
+- The orchestrator requires a **clean git working tree** before starting each run.
+
+### Step-by-Step Commands (Run from `tools/claude-orchestrator`)
+```powershell
+cd C:\Users\nt.nhan\Documents\GitHub\pace-it-central\tools\claude-orchestrator
+
+# 1. Optional sanity check (no token cost)
+cmd /c "npm run dry-run"
+
+# 2. Run Phase 1 (3 parallel workers: 1a, 1b, 1c)
+cmd /c "npm run orchestrate -- --phase 1 --resume"
+
+# 3. After inspecting Phase 1 result, run Phase 2 (3 parallel workers: 2a, 2b, 2c)
+cmd /c "npm run orchestrate -- --phase 2 --resume"
+
+# 4. Run Phase 3 (2 parallel workers: 3a, 3b)
+cmd /c "npm run orchestrate -- --phase 3 --resume"
+
+# 5. Run Phase 4 (final security audit, E2E smoke, docs & release gate)
+cmd /c "npm run orchestrate -- --phase 4 --resume"
+```
+
+### Useful Recovery & Tuning Flags
+```powershell
+# Retry a single failed worker and keep previous merged workers intact
+cmd /c "npm run orchestrate -- --worker 1b-vigil-ai-engine --resume"
+
+# Override model or per-worker budget
+cmd /c "npm run orchestrate -- --phase 2 --resume --model opus --max-budget 10.0"
+
+# Run with full tool bypass ONLY in a trusted environment
+cmd /c "npm run orchestrate -- --phase 1 --resume --permission-mode bypassPermissions"
+
+# Run with fallback account default model
+cmd /c "npm run orchestrate -- --phase 1 --resume --model default"
+```
+
+### Logs & Troubleshooting
+- **Per-worker JSONL logs**: `tools/claude-orchestrator/logs/<runId>/<workerId>.log` (gitignored).
+- **State file**: `tools/claude-orchestrator/state.json` (gitignored).
+- **Failed worktrees**: kept for inspection under `C:\Users\nt.nhan\Documents\GitHub\.pace-it-central-worktrees\<workerId>`.
+- **Node 26 `[DEP0190] DeprecationWarning`**: harmless warning from `spawnSync` calling `npm.cmd` on Windows during the verification gate.
+- **Keep `tools/claude-orchestrator/**` ignored** in root `eslint.config.mjs` and `tsconfig.json` (already configured).
+
+---
+
+## 4. Key Files to Know
+- `tools/claude-orchestrator/README.md` — CLI docs
+- `tools/claude-orchestrator/src/plan.ts` — 10-worker DAG & strict non-overlapping `ownedPaths`
+- `tools/claude-orchestrator/src/orchestrator.ts` — parallel worktree runner, merge/conflict handler, verification gate
+- `tools/claude-orchestrator/src/runner.ts` — `@anthropic-ai/claude-agent-sdk` (`0.3.357`) `query()` wrapper
+- `tools/claude-orchestrator/prompts/_shared-rules.md` — shared security, Prisma 7, and scope invariants
+- `tools/claude-orchestrator/prompts/*.md` — full specification for each of the 10 workers
+
+---
+
+## 5. Post-Phase-4 Runtime Bring-up Checklist
+1. Copy `.env.example` → `.env` and set `DATABASE_URL`, `JWT_SECRET` (32+ chars), `ENCRYPTION_KEY` (32+ chars), `INITIAL_ADMIN_PASSWORD`, `ALLOWED_ORIGIN`, and `WAZUH_*`.
+2. Start PostgreSQL: `docker compose up -d postgres`.
+3. Apply migrations & seed admin/rules: `cmd /c "npm run db:deploy"` then `cmd /c "npm run db:seed"`.
+4. Start app & workers:
+   - `cmd /c "npm run dev"` (or `docker compose up -d`)
+   - `cmd /c "npm run worker:soc-triage"`
+   - `cmd /c "npm run worker:itam-sync"`
+5. Verify in browser:
+   - `/login` → sign in as seeded `ADMIN`
+   - `/soc` → Vigil Sankey Alert Flow
+   - `/soc/devices` → 1-1 `DeviceInstance` ↔ Wazuh Agent reconciliation
+   - `/assets`, `/organization`, `/tickets` → Native ITAM/ITSM
+   - `/admin/settings` & `/admin/integrations` → configure Multi-LLM, Wazuh, GLPI/Jira
+6. Deploy updated Wazuh rules/collector from `infra/wazuh/` onto Wazuh Manager/Agents.
