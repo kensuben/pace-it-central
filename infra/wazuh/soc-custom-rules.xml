@@ -1,0 +1,55 @@
+<!-- SOC custom security rules. Copy to /var/ossec/etc/rules/ on the Wazuh Manager. -->
+<group name="soc,custom,">
+
+  <rule id="100300" level="10">
+    <if_sid>5716</if_sid>
+    <description>SOC: SSH authentication failed - possible brute-force</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>soc_brute_force,</group>
+  </rule>
+
+  <!-- Limited to interactive logins: cron and sudo also open PAM sessions for root. -->
+  <rule id="100401" level="12">
+    <if_sid>5501</if_sid>
+    <program_name type="pcre2">^(sshd|sshd-session|login)$</program_name>
+    <user type="pcre2">^root(\(uid=0\))?$</user>
+    <description>SOC: Direct root login detected</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>soc_abnormal_login,</group>
+  </rule>
+
+  <rule id="100500" level="12">
+    <if_group>syscheck</if_group>
+    <field name="file" type="pcre2">^/etc/passwd$</field>
+    <description>SOC: Critical file /etc/passwd modified</description>
+    <mitre>
+      <id>T1136</id>
+    </mitre>
+    <group>soc_file_integrity,</group>
+  </rule>
+
+  <rule id="100501" level="12">
+    <if_group>syscheck</if_group>
+    <field name="file" type="pcre2">^/etc/shadow$</field>
+    <description>SOC: Critical file /etc/shadow modified</description>
+    <mitre>
+      <id>T1098</id>
+    </mitre>
+    <group>soc_file_integrity,</group>
+  </rule>
+
+  <rule id="100502" level="12">
+    <if_group>syscheck</if_group>
+    <field name="file" type="pcre2">^/etc/sudoers(\.d/.+)?$</field>
+    <description>SOC: Sudoers configuration modified</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>soc_privilege_escalation,</group>
+  </rule>
+
+</group>

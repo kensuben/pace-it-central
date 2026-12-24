@@ -1,9 +1,58 @@
 name: pace-digitaltwin
 
+x-logging: &logging
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+x-runtime-env: &runtime-env
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  APP_ENV: ${APP_ENV:-production}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (32+ characters)}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  WAZUH_API_URL: ${WAZUH_API_URL:-}
+  WAZUH_API_USER: ${WAZUH_API_USER:-}
+  WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-}
+  WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-}
+  WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:-}
+  WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-}
+  WAZUH_MANAGER_HOST: ${WAZUH_MANAGER_HOST:-}
+  WAZUH_TLS_VERIFY: ${WAZUH_TLS_VERIFY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  GEOIP_DISABLED: ${GEOIP_DISABLED:-}
+  NODE_EXTRA_CA_CERTS: ${NODE_EXTRA_CA_CERTS:-}
+
+# Workers have no HTTP port; healthy means the database is reachable from the container.
+x-worker: &worker
+  <<: *hardening
+  depends_on:
+    postgres:
+      condition: service_healthy
+  networks:
+    - backend
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - "const{Client}=require('pg');const c=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000});c.connect().then(()=>c.query('SELECT 1')).then(()=>c.end()).catch(()=>process.exit(1))"
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 20s
+
 services:
   postgres:
+    <<: *hardening
     image: postgres:17-bookworm
-    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
@@ -17,29 +66,96 @@ services:
       - backend
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    logging:
-      options:
-        max-size: "10m"
-        max-file: "5"
 
   app:
+    <<: *hardening
     image: ${APP_IMAGE:?APP_IMAGE must be an immutable GHCR tag or digest}
-    restart: unless-stopped
     environment:
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-      APP_ENV: ${APP_ENV:-production}
+      <<: *runtime-env
       DEMO_MODE: ${DEMO_MODE:-true}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-}
+      OBJECT_STORAGE_DRIVER: filesystem
+      OBJECT_STORAGE_ROOT: /var/lib/pace-digitaltwin/objects
+      OBJECT_STORAGE_SIGNING_SECRET: ${OBJECT_STORAGE_SIGNING_SECRET:?OBJECT_STORAGE_SIGNING_SECRET is required}
     depends_on:
       postgres:
         condition: service_healthy
     networks:
       - backend
+      - frontend
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
-    logging:
-      options:
-        max-size: "10m"
-        max-file: "5"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - object_storage:/var/lib/pace-digitaltwin/objects
+      - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  pdf-worker:
+    <<: *worker
+    image: ${PDF_WORKER_IMAGE:?PDF_WORKER_IMAGE must match APP_IMAGE commit}
+    environment:
+      <<: *runtime-env
+      OBJECT_STORAGE_DRIVER: filesystem
+      OBJECT_STORAGE_ROOT: /var/lib/pace-digitaltwin/objects
+    volumes:
+      - object_storage:/var/lib/pace-digitaltwin/objects
+
+  # The published PDF worker image contains all worker sources, so it is the default here.
+  soc-triage-worker:
+    <<: *worker
+    image: ${SOC_TRIAGE_WORKER_IMAGE:-${PDF_WORKER_IMAGE}}
+    command: ["npm", "run", "worker:soc-triage"]
+    environment: *runtime-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./certs:/certs:ro
+
+  itam-sync-worker:
+    <<: *worker
+    image: ${ITAM_SYNC_WORKER_IMAGE:-${PDF_WORKER_IMAGE}}
+    command: ["npm", "run", "worker:itam-sync"]
+    environment: *runtime-env
+    volumes:
+      - ./certs:/certs:ro
+
+  # Optional HTTPS reverse proxy: set COMPOSE_PROFILES=caddy in .env.
+  caddy:
+    <<: *hardening
+    profiles: ["caddy"]
+    image: caddy:2-alpine
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    command:
+      - sh
+      - -c
+      - 'test -n "$$APP_DOMAIN" && test -n "$$ACME_EMAIL" || { echo "Set APP_DOMAIN and ACME_EMAIL" >&2; exit 1; }; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - frontend
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   migrate:
     profiles: ["tools"]
@@ -51,10 +167,16 @@ services:
         condition: service_healthy
     networks:
       - backend
+    security_opt:
+      - no-new-privileges:true
     restart: "no"
 
 networks:
   backend:
+  frontend:
 
 volumes:
   postgres_data:
+  object_storage:
+  caddy_data:
+  caddy_config:
