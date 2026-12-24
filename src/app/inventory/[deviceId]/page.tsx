@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { DeviceActions } from "@/components/inventory/device-actions";
+import { DeviceSecurityPanel } from "@/components/inventory/device-security-panel";
 import type { LocationOption } from "@/components/inventory/create-device-form";
 import { ModelSwap } from "@/components/inventory/model-swap";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -225,6 +226,8 @@ export default async function DevicePage({
             </CardContent>
           </Card>
         </div>
+
+        <DeviceSecurityPanel deviceInstanceId={device.id} hostname={device.hostname} />
 
         <Card>
           <CardHeader>
