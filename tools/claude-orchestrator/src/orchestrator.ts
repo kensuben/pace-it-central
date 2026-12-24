@@ -73,7 +73,7 @@ Options:
   --resume                        Resume from tools/claude-orchestrator/state.json
   --branch <name>                 Integration branch name (default: feat/it-central-platform)
   --base <name>                   Base branch to branch from (default: current branch)
-  --model <id>                    Claude model ID (default: claude-sonnet-4-5)
+  --model <id>                    Claude model alias or ID (default: sonnet; aliases: sonnet, opus, default)
   --permission-mode <mode>        acceptEdits (default) | bypassPermissions
   --max-budget <usd>              Override maxBudgetUsd per worker
   --keep-worktrees                Keep worker git worktrees & branches after merge
@@ -90,7 +90,7 @@ function parseArgs(argv: string[], repoRoot: string): CliOptions {
     dryRun: false,
     resume: false,
     integrationBranch: 'feat/it-central-platform',
-    model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
+    model: process.env.CLAUDE_MODEL || 'sonnet',
     permissionMode: 'acceptEdits',
     keepWorktrees: false,
     noVerify: false,

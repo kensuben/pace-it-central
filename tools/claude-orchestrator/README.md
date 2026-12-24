@@ -47,8 +47,9 @@ cmd /c "npm run orchestrate"
 
 Hoặc tùy chọn model / trần chi phí / quyền:
 ```powershell
-cmd /c "npm run orchestrate -- --model claude-sonnet-4-5 --max-budget 8.0 --permission-mode acceptEdits"
+cmd /c "npm run orchestrate -- --model sonnet --max-budget 8.0 --permission-mode acceptEdits"
 ```
+*(Có thể truyền alias `'sonnet'`, `'opus'`, hoặc `'default'` để dùng model mặc định của Claude Code.)*
 
 ### 3. Chạy từng Phase để review dần
 ```powershell

@@ -84,7 +84,7 @@ async function executeQuery(params: {
   try {
     const options: Options = {
       cwd: params.cwd,
-      model: params.model,
+      ...(params.model && params.model !== 'default' ? { model: params.model } : {}),
       maxTurns: params.maxTurns,
       maxBudgetUsd: params.maxBudgetUsd,
       settingSources: ['project'],
