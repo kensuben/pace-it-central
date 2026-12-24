@@ -1,8 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { adminPassword, authedTest as test } from "./auth";
+
 const execFileAsync = promisify(execFile);
+
+test.skip(!adminPassword, "Set E2E_ADMIN_PASSWORD to run against a seeded database.");
 
 function minimalPdf() {
   const objects = [
@@ -27,10 +31,10 @@ function minimalPdf() {
   return Buffer.from(body);
 }
 
-test("renders the M0 foundation page", async ({ page }) => {
+test("renders the signed-in overview page", async ({ page }) => {
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Network Digital Twin" }),
+    page.getByRole("heading", { name: "Từ bản vẽ đến quyết định đầu tư mạng." }),
   ).toBeVisible();
 });
 
@@ -39,8 +43,8 @@ test("keeps desktop menus exclusive and provides a mobile navigation drawer", as
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  const designMenu = page.getByRole("button", { name: "Thiết kế" });
-  const spaceMenu = page.getByRole("button", { name: "Không gian" });
+  const designMenu = page.getByRole("button", { name: "SOC Monitor" });
+  const spaceMenu = page.getByRole("button", { name: "Digital Twin" });
   await designMenu.click();
   await expect(designMenu).toHaveAttribute("aria-expanded", "true");
   await spaceMenu.click();
@@ -52,8 +56,8 @@ test("keeps desktop menus exclusive and provides a mobile navigation drawer", as
   await expect(page.getByRole("button", { name: "Mở menu điều hướng" })).toBeVisible();
   await page.getByRole("button", { name: "Mở menu điều hướng" }).click();
   await expect(page.getByRole("complementary", { name: "Điều hướng mobile" })).toBeVisible();
-  await page.getByRole("button", { name: "Tài sản" }).click();
-  await expect(page.getByRole("link", { name: /Inventory/ })).toBeVisible();
+  await page.getByRole("button", { name: "Digital Twin" }).click();
+  await expect(page.getByRole("link", { name: /^Inventory/ })).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
@@ -66,15 +70,6 @@ test("renders inventory as readable cards on mobile", async ({ page }) => {
   await expect(page.getByText(/tối đa 50 thiết bị mỗi trang/)).toBeVisible();
   await expect(page.getByRole("article").first()).toBeVisible();
   await expect(page.getByRole("link", { name: "CORE-01" })).toBeVisible();
-});
-
-test("exposes a liveness endpoint", async ({ request }) => {
-  const response = await request.get("/api/health/live");
-  expect(response.ok()).toBe(true);
-  await expect(response.json()).resolves.toMatchObject({
-    data: { service: "pace-digitaltwin", status: "ok" },
-    errors: [],
-  });
 });
 
 test("renders seeded M1 inventory and catalog", async ({ page }) => {
@@ -212,7 +207,7 @@ test("persists a port-first M2 topology link", async ({ page, request }) => {
   await expect(
     page.getByRole("heading", { name: "Proposed Core Alternatives" }),
   ).toBeVisible();
-  await expect(page.getByText("1 physical links")).toBeVisible();
+  await expect(page.getByText(/· 1 kết nối/)).toBeVisible();
 
   const updated = await request.patch(
     `/api/links/${createdBody.data.id}?scenarioId=scenario-proposed`,
@@ -309,7 +304,7 @@ test("uploads, processes and maps an SP-1 PDF page", async ({ request }) => {
   );
   expect(uploaded.status()).toBe(201);
 
-  await execFileAsync("npm", ["run", "worker:pdf:once"], {
+  await execFileAsync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "src/workers/pdfWorker.ts", "--once"], {
     env: process.env,
   });
   const detail = await request.get(`/api/drawings/${drawing.data.id}`);

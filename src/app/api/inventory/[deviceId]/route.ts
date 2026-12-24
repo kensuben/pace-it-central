@@ -1,3 +1,4 @@
+import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -18,6 +19,7 @@ function scenarioIdFrom(request: Request) {
 
 export async function GET(request: Request, context: RouteContext) {
   try {
+    await requireAuth(request);
     const { deviceId } = await context.params;
     return apiSuccess(
       await getInventoryDevice(scenarioIdFrom(request), deviceId),
@@ -29,6 +31,7 @@ export async function GET(request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { deviceId } = await context.params;
     const body = await request
       .json()
@@ -47,6 +50,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
 export async function DELETE(request: Request, context: RouteContext) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { deviceId } = await context.params;
     await deleteInventoryDevice(scenarioIdFrom(request), deviceId);
     return apiSuccess({ deleted: true });

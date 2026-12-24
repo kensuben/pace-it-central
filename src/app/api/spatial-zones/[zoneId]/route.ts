@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { updateSpatialZone } from "@/server/services/spatialPlanningService";
@@ -6,6 +7,7 @@ export async function PATCH(
   context: { params: Promise<{ zoneId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { zoneId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(

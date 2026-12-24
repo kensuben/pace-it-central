@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { deleteVlan, updateVlan } from "@/server/services/networkConfigService";
@@ -12,6 +13,7 @@ export async function PATCH(
   context: { params: Promise<{ vlanId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { vlanId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(
@@ -30,6 +32,7 @@ export async function DELETE(
   context: { params: Promise<{ vlanId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { vlanId } = await context.params;
     await deleteVlan(scenarioId(request), vlanId);
     return apiSuccess({ deleted: true });

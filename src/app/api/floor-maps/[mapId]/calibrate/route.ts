@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { calibrateFloorMap } from "@/server/services/floorMapService";
@@ -6,6 +7,7 @@ export async function POST(
   context: { params: Promise<{ mapId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { mapId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(

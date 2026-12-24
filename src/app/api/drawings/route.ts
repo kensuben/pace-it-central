@@ -1,3 +1,4 @@
+import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiCreated, apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
+    await requireAuth(request);
     const searchParams = new URL(request.url).searchParams;
     const drawings = await listDrawingDocuments(
       parseDrawingFilters({
@@ -28,6 +30,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const body = await request
       .json()
       .catch(() =>

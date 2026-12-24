@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -17,6 +18,7 @@ export async function PATCH(
   context: { params: Promise<{ linkId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { linkId } = await context.params;
     const body = await request
       .json()
@@ -38,6 +40,7 @@ export async function DELETE(
   context: { params: Promise<{ linkId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { linkId } = await context.params;
     await deletePhysicalLink(scenarioId(request), linkId);
     return apiSuccess({ deleted: true });
