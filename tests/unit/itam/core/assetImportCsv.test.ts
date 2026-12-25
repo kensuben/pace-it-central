@@ -19,6 +19,7 @@ const db = vi.hoisted(() => ({
   },
   organizationUnit: {
     findMany: vi.fn(),
+    create: vi.fn(),
   },
   deviceInstance: {
     findMany: vi.fn(),
@@ -41,6 +42,10 @@ beforeEach(() => {
   db.deviceInstance.findMany.mockResolvedValue([]);
   db.assetProfile.create.mockResolvedValue({ id: "created" });
   db.assetProfile.update.mockResolvedValue({ id: "updated" });
+  db.organizationUnit.create.mockImplementation(
+    ({ data }: { data: { code: string; name: string } }) =>
+      Promise.resolve({ id: `org-${data.code}`, ...data }),
+  );
   db.auditLog.create.mockResolvedValue({ id: "audit-1" });
   db.$transaction.mockImplementation((work: (tx: typeof db) => unknown) => work(db));
 });
@@ -141,7 +146,7 @@ describe("importAssetsCsv", () => {
       "A-4,Taken Device,FIREWALL,,,,,FW-01",
     ].join("\n");
 
-    const result = await importAssetsCsv({ csv, dryRun: true }, actor);
+    const result = await importAssetsCsv({ csv, dryRun: true, strictRefs: true }, actor);
     expect(result.created).toBe(1);
     expect(result.failed).toBe(3);
     expect(result.preview[0]).toMatchObject({
@@ -155,6 +160,67 @@ describe("importAssetsCsv", () => {
       expect.stringMatching(/was not found/i),
       expect.stringMatching(/already linked/i),
     ]);
+  });
+
+  it("maps status aliases and warns without failing on unmatched optional refs in lenient mode", async () => {
+    const csv = [
+      "Asset Tag,Name,Category,Status,Owner Email,Location,Device Hostname",
+      "LT018,Dell Vostro 5459,LAPTOP,INACTIVE,missing@pace.edu.vn,181-B2,",
+      "LT025,Dell Vostro 5456,LAPTOP,Available,,HNO,",
+      "VP181-FW-01,Sophos XGS 3100,FIREWALL,IN_USE,,181-B2,Sophos XGS 3100",
+    ].join("\n");
+
+    const result = await importAssetsCsv({ csv, dryRun: true, strictRefs: false }, actor);
+    expect(result).toMatchObject({ totalRows: 3, created: 3, failed: 0, errors: [] });
+    expect(result.preview[0].status).toBe("RETIRED");
+    expect(result.preview[1].status).toBe("IN_STOCK");
+    expect(result.warnings.some((w) => w.message.includes('INACTIVE'))).toBe(true);
+    expect(result.warnings.some((w) => w.message.includes("Sophos XGS 3100"))).toBe(true);
+    expect(result.warnings.some((w) => w.message.includes("missing@pace.edu.vn"))).toBe(true);
+  });
+
+  it("auto-creates missing locations once and nests 181-* under existing PACE 181 campus", async () => {
+    db.organizationUnit.findMany.mockResolvedValue([
+      { id: "org-root", code: "PACE", name: "PACE", kind: "ORGANIZATION" },
+      { id: "loc-181", code: "PACE181", name: "PACE 181", kind: "LOCATION" },
+    ]);
+
+    const csv = [
+      "Asset Tag,Name,Category,Status,Location,Device Hostname",
+      "VP181-FW-01,Sophos XGS 3100,FIREWALL,IN_USE,181-B2,Sophos XGS 3100",
+      "VP181-SW-01,Core Switch 1,SWITCH,IN_USE,181-B2,",
+      "VP181-SW-T02,Access Switch T2,SWITCH,IN_USE,181-L2,",
+      "LT025,Dell Vostro 5456,LAPTOP,IN_STOCK,HNO,",
+    ].join("\n");
+
+    const result = await importAssetsCsv(
+      { csv, dryRun: false, autoCreateUnits: true, strictRefs: false },
+      actor,
+    );
+    expect(result).toMatchObject({
+      totalRows: 4,
+      created: 4,
+      failed: 0,
+      autoCreatedUnits: 3,
+      errors: [],
+    });
+    expect(db.organizationUnit.create).toHaveBeenCalledTimes(3);
+    expect(db.organizationUnit.create).toHaveBeenCalledWith({
+      data: { code: "181-B2", name: "181-B2", kind: "LOCATION", parentId: "loc-181" },
+    });
+    expect(db.organizationUnit.create).toHaveBeenCalledWith({
+      data: { code: "181-L2", name: "181-L2", kind: "LOCATION", parentId: "loc-181" },
+    });
+    expect(db.organizationUnit.create).toHaveBeenCalledWith({
+      data: { code: "HNO", name: "HNO", kind: "LOCATION", parentId: "org-root" },
+    });
+    expect(db.assetProfile.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        assetTag: "VP181-FW-01",
+        locationId: "org-181-B2",
+        deviceInstanceId: null,
+      }),
+    });
   });
 
   it("upserts assets, preserves omitted columns on update, and writes one audit log", async () => {

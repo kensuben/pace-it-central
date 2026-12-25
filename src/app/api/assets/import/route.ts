@@ -45,6 +45,8 @@ export async function POST(request: Request) {
         mode: typeof modeRaw === "string" && modeRaw ? modeRaw : undefined,
         dryRun: form.get("dryRun") === "true",
         skipInvalid: form.get("skipInvalid") === "true",
+        strictRefs: form.get("strictRefs") === "true",
+        autoCreateUnits: form.get("autoCreateUnits") === "true",
         filename: file.name,
       };
     } else {

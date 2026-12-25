@@ -20,6 +20,35 @@ const VALID_STATUSES = new Set<AssetStatus>([
   "LOST",
 ]);
 
+const STATUS_ALIASES: Record<string, AssetStatus> = {
+  INACTIVE: "RETIRED",
+  DECOMMISSIONED: "RETIRED",
+  ARCHIVED: "RETIRED",
+  OFFLINE: "RETIRED",
+
+  AVAILABLE: "IN_STOCK",
+  SPARE: "IN_STOCK",
+  STOCK: "IN_STOCK",
+  NEW: "IN_STOCK",
+  READY: "IN_STOCK",
+
+  ACTIVE: "IN_USE",
+  DEPLOYED: "IN_USE",
+  ASSIGNED: "IN_USE",
+  OPERATIONAL: "IN_USE",
+
+  REPAIR: "MAINTENANCE",
+  UNDER_REPAIR: "MAINTENANCE",
+  SERVICING: "MAINTENANCE",
+
+  SCRAPPED: "DISPOSED",
+  SOLD: "DISPOSED",
+  WRITTEN_OFF: "DISPOSED",
+
+  MISSING: "LOST",
+  STOLEN: "LOST",
+};
+
 type CanonicalField =
   | "assetTag"
   | "name"
@@ -144,6 +173,8 @@ const importOptionsSchema = z.object({
   mode: z.enum(["upsert", "create_only"]).default("upsert"),
   dryRun: z.boolean().default(false),
   skipInvalid: z.boolean().default(false),
+  strictRefs: z.boolean().default(false),
+  autoCreateUnits: z.boolean().default(false),
   filename: z.string().trim().max(200).optional(),
 });
 
@@ -158,6 +189,19 @@ export interface AssetCsvImportError {
   rowNumber: number;
   assetTag: string;
   message: string;
+}
+
+export interface AssetCsvImportWarning {
+  rowNumber: number;
+  assetTag: string;
+  message: string;
+}
+
+export interface PlannedOrgUnitCreate {
+  code: string;
+  name: string;
+  kind: "DEPARTMENT" | "LOCATION";
+  parentName?: string | null;
 }
 
 export interface AssetCsvPreviewRow {
@@ -181,7 +225,10 @@ export interface AssetCsvImportResult {
   updated: number;
   skipped: number;
   failed: number;
+  autoCreatedUnits: number;
   errors: AssetCsvImportError[];
+  warnings: AssetCsvImportWarning[];
+  unitsToCreate: PlannedOrgUnitCreate[];
   preview: AssetCsvPreviewRow[];
 }
 
@@ -399,22 +446,45 @@ function parseCost(raw: string): number {
   return num;
 }
 
-function parseStatus(raw: string): AssetStatus {
+function parseStatus(raw: string): { status: AssetStatus; mappedFrom?: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return "IN_USE";
-  const normalized = trimmed.toUpperCase().replace(/[\s-]+/g, "_") as AssetStatus;
-  if (!VALID_STATUSES.has(normalized)) {
-    throw new Error(
-      `Invalid status "${trimmed}". Allowed: ${[...VALID_STATUSES].join(", ")}.`,
-    );
+  if (!trimmed) return { status: "IN_USE" };
+  const normalized = trimmed.toUpperCase().replace(/[\s-]+/g, "_");
+  if (VALID_STATUSES.has(normalized as AssetStatus)) {
+    return { status: normalized as AssetStatus };
   }
-  return normalized;
+  const alias = STATUS_ALIASES[normalized];
+  if (alias) {
+    return { status: alias, mappedFrom: trimmed };
+  }
+  throw new Error(
+    `Invalid status "${trimmed}". Allowed: ${[...VALID_STATUSES].join(", ")}.`,
+  );
 }
 
 function checkMaxLength(value: string, max: number, label: string): void {
   if (value.length > max) {
     throw new Error(`${label} exceeds ${max} characters.`);
   }
+}
+
+function sanitizeUnitCode(raw: string): string {
+  const normalized = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return (normalized || "UNIT").slice(0, 64);
+}
+
+interface OrgUnitEntry {
+  id: string;
+  label: string;
+  code: string;
+  kind: "ORGANIZATION" | "LOCATION" | "DEPARTMENT";
 }
 
 interface LookupMaps {
@@ -426,6 +496,13 @@ interface LookupMaps {
   locByCode: Map<string, Array<{ id: string; label: string }>>;
   locByName: Map<string, Array<{ id: string; label: string }>>;
   deviceByHostname: Map<string, Array<{ id: string; hostname: string; linkedAssetId: string | null }>>;
+  existingUnits: OrgUnitEntry[];
+  rootOrg: OrgUnitEntry | null;
+}
+
+interface PlannedUnitInternal extends PlannedOrgUnitCreate {
+  key: string;
+  parentId: string | null;
 }
 
 function pushMulti<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -434,22 +511,47 @@ function pushMulti<T>(map: Map<string, T[]>, key: string, value: T): void {
   else map.set(key, [value]);
 }
 
-function resolveUnique(
+function tryResolveUnique(
   value: string,
   primary: Map<string, Array<{ id: string; label: string }>>,
   secondary: Map<string, Array<{ id: string; label: string }>> | null,
   label: string,
-): { id: string; label: string } {
+): { match?: { id: string; label: string }; error?: string } {
   const key = value.toLowerCase();
   const matches = primary.get(key) ?? secondary?.get(key) ?? [];
-  if (matches.length === 0) throw new Error(`${label} "${value}" was not found.`);
-  if (matches.length > 1) throw new Error(`${label} "${value}" is ambiguous (${matches.length} matches).`);
-  return matches[0];
+  if (matches.length === 0) return { error: `${label} "${value}" was not found.` };
+  if (matches.length > 1) return { error: `${label} "${value}" is ambiguous (${matches.length} matches).` };
+  return { match: matches[0] };
+}
+
+function pickParentForNewUnit(
+  code: string,
+  kind: "DEPARTMENT" | "LOCATION",
+  lookups: LookupMaps,
+): { id: string | null; name: string | null } {
+  if (kind === "LOCATION") {
+    const prefixMatch = /^(\d+)-/.exec(code);
+    if (prefixMatch) {
+      const prefix = prefixMatch[1];
+      const campus = lookups.existingUnits.find(
+        (u) =>
+          u.kind === "LOCATION" &&
+          (u.code.toUpperCase().includes(prefix) || u.label.toUpperCase().includes(prefix)),
+      );
+      if (campus) return { id: campus.id, name: campus.label };
+    }
+  }
+  if (lookups.rootOrg) {
+    return { id: lookups.rootOrg.id, name: lookups.rootOrg.label };
+  }
+  return { id: null, name: null };
 }
 
 interface PlannedMutation {
   action: "CREATE" | "UPDATE";
   existingId?: string;
+  deptPlaceholderKey?: string;
+  locPlaceholderKey?: string;
   createData: Prisma.AssetProfileUncheckedCreateInput;
   updateData: Prisma.AssetProfileUncheckedUpdateInput;
 }
@@ -458,7 +560,10 @@ export async function importAssetsCsv(
   rawInput: unknown,
   actor: ItamActor,
 ): Promise<AssetCsvImportResult> {
-  const { csv, mode, dryRun, skipInvalid, filename } = parseInput(importOptionsSchema, rawInput);
+  const { csv, mode, dryRun, skipInvalid, strictRefs, autoCreateUnits, filename } = parseInput(
+    importOptionsSchema,
+    rawInput,
+  );
   const parsed = parseCsvText(csv);
 
   const columnIndex = new Map<CanonicalField, number>();
@@ -512,6 +617,14 @@ export async function importAssetsCsv(
       : Promise.resolve([]),
   ]);
 
+  const orgEntries: OrgUnitEntry[] = orgUnits.map((unit) => ({
+    id: unit.id,
+    label: unit.name,
+    code: unit.code,
+    kind: unit.kind,
+  }));
+  const rootOrgs = orgEntries.filter((u) => u.kind === "ORGANIZATION");
+
   const lookups: LookupMaps = {
     existingByTag: new Map(existingAssets.map((a) => [a.assetTag, a])),
     personByEmail: new Map(),
@@ -521,7 +634,11 @@ export async function importAssetsCsv(
     locByCode: new Map(),
     locByName: new Map(),
     deviceByHostname: new Map(),
+    existingUnits: orgEntries,
+    rootOrg: rootOrgs.length === 1 ? rootOrgs[0] : null,
   };
+
+  const usedUnitCodes = new Set(orgUnits.map((u) => u.code.trim().toLowerCase()));
 
   for (const person of people) {
     const info = { id: person.id, label: person.fullName };
@@ -546,9 +663,41 @@ export async function importAssetsCsv(
     });
   }
 
+  const plannedUnits = new Map<string, PlannedUnitInternal>();
+  const ensurePlannedUnit = (rawName: string, kind: "DEPARTMENT" | "LOCATION") => {
+    const key = `${kind}:${rawName.trim().toLowerCase()}`;
+    const existingPlan = plannedUnits.get(key);
+    if (existingPlan) return existingPlan;
+
+    let code = sanitizeUnitCode(rawName);
+    let suffix = 2;
+    while (usedUnitCodes.has(code.toLowerCase())) {
+      const next = `${code.slice(0, 58)}-${suffix}`;
+      suffix += 1;
+      if (!usedUnitCodes.has(next.toLowerCase())) {
+        code = next;
+        break;
+      }
+    }
+    usedUnitCodes.add(code.toLowerCase());
+
+    const parent = pickParentForNewUnit(code, kind, lookups);
+    const plan: PlannedUnitInternal = {
+      key,
+      code,
+      name: rawName.trim().slice(0, 200),
+      kind,
+      parentId: parent.id,
+      parentName: parent.name,
+    };
+    plannedUnits.set(key, plan);
+    return plan;
+  };
+
   const seenTags = new Map<string, number>();
   const claimedDevices = new Map<string, number>();
   const errors: AssetCsvImportError[] = [];
+  const warnings: AssetCsvImportWarning[] = [];
   const preview: AssetCsvPreviewRow[] = [];
   const mutations: PlannedMutation[] = [];
 
@@ -577,7 +726,7 @@ export async function importAssetsCsv(
       }
       seenTags.set(assetTag, row.rowNumber);
 
-      const status = parseStatus(rawStatus);
+      const { status, mappedFrom } = parseStatus(rawStatus);
       const serialNumber = getCell(row.values, "serialNumber");
       const manufacturer = getCell(row.values, "manufacturer");
       const modelName = getCell(row.values, "modelName");
@@ -594,47 +743,102 @@ export async function importAssetsCsv(
       const warrantyExpiry = warrantyExpiryRaw ? parseStrictDate(warrantyExpiryRaw, "Warranty Expiry") : null;
       const purchaseCostVnd = purchaseCostRaw ? parseCost(purchaseCostRaw) : null;
 
+      const rowWarnings: string[] = [];
+      if (mappedFrom) {
+        rowWarnings.push(`Status "${mappedFrom}" mapped to ${status}.`);
+      }
+
+      // Owner (optional link)
       let owner: { id: string; label: string } | null = null;
       const ownerEmail = getCell(row.values, "ownerEmail");
       const ownerName = getCell(row.values, "ownerName");
       if (ownerEmail) {
         const found = lookups.personByEmail.get(ownerEmail.toLowerCase());
-        if (!found) throw new Error(`Owner email "${ownerEmail}" was not found.`);
-        owner = found;
+        if (!found) {
+          const msg = `Owner email "${ownerEmail}" was not found.`;
+          if (strictRefs) throw new Error(msg);
+          rowWarnings.push(`${msg} Imported unassigned.`);
+        } else {
+          owner = found;
+        }
       } else if (ownerName) {
-        owner = resolveUnique(ownerName, lookups.personByName, null, "Owner");
+        const resolved = tryResolveUnique(ownerName, lookups.personByName, null, "Owner");
+        if (resolved.error) {
+          if (strictRefs) throw new Error(resolved.error);
+          rowWarnings.push(`${resolved.error} Imported unassigned.`);
+        } else if (resolved.match) {
+          owner = resolved.match;
+        }
       }
 
+      // Department (optional link or auto-create)
+      let department: { id: string; label: string } | null = null;
+      let deptPlaceholderKey: string | undefined;
       const deptRaw = getCell(row.values, "department");
-      const department = deptRaw
-        ? resolveUnique(deptRaw, lookups.deptByCode, lookups.deptByName, "Department")
-        : null;
+      if (deptRaw) {
+        const resolved = tryResolveUnique(deptRaw, lookups.deptByCode, lookups.deptByName, "Department");
+        if (resolved.match) {
+          department = resolved.match;
+        } else if (autoCreateUnits && resolved.error?.includes("was not found")) {
+          const plan = ensurePlannedUnit(deptRaw, "DEPARTMENT");
+          deptPlaceholderKey = plan.key;
+          department = { id: "", label: `${plan.name} (new)` };
+        } else if (strictRefs) {
+          throw new Error(resolved.error ?? `Department "${deptRaw}" was not found.`);
+        } else {
+          rowWarnings.push(`${resolved.error ?? `Department "${deptRaw}" was not found.`} Imported without department.`);
+        }
+      }
 
+      // Location (optional link or auto-create)
+      let location: { id: string; label: string } | null = null;
+      let locPlaceholderKey: string | undefined;
       const locRaw = getCell(row.values, "location");
-      const location = locRaw
-        ? resolveUnique(locRaw, lookups.locByCode, lookups.locByName, "Location")
-        : null;
+      if (locRaw) {
+        const resolved = tryResolveUnique(locRaw, lookups.locByCode, lookups.locByName, "Location");
+        if (resolved.match) {
+          location = resolved.match;
+        } else if (autoCreateUnits && resolved.error?.includes("was not found")) {
+          const plan = ensurePlannedUnit(locRaw, "LOCATION");
+          locPlaceholderKey = plan.key;
+          location = { id: "", label: `${plan.name} (new)` };
+        } else if (strictRefs) {
+          throw new Error(resolved.error ?? `Location "${locRaw}" was not found.`);
+        } else {
+          rowWarnings.push(`${resolved.error ?? `Location "${locRaw}" was not found.`} Imported without location.`);
+        }
+      }
 
       const existing = lookups.existingByTag.get(assetTag);
 
+      // Digital Twin Device Hostname (optional link)
       let deviceInstanceId: string | null = null;
       const hostname = getCell(row.values, "deviceHostname");
       if (hostname) {
         const matches = lookups.deviceByHostname.get(hostname.toLowerCase()) ?? [];
-        if (matches.length === 0) throw new Error(`Device hostname "${hostname}" was not found.`);
-        if (matches.length > 1) {
-          throw new Error(`Device hostname "${hostname}" is ambiguous across scenarios (${matches.length} matches).`);
+        let deviceError: string | undefined;
+        if (matches.length === 0) {
+          deviceError = `Device hostname "${hostname}" was not found.`;
+        } else if (matches.length > 1) {
+          deviceError = `Device hostname "${hostname}" is ambiguous across scenarios (${matches.length} matches).`;
+        } else {
+          const device = matches[0];
+          if (device.linkedAssetId && device.linkedAssetId !== existing?.id) {
+            deviceError = `Device "${device.hostname}" is already linked to another asset.`;
+          } else {
+            const claimedAt = claimedDevices.get(device.id);
+            if (claimedAt !== undefined) {
+              deviceError = `Device "${device.hostname}" is referenced multiple times in CSV (first at row ${claimedAt}).`;
+            } else {
+              claimedDevices.set(device.id, row.rowNumber);
+              deviceInstanceId = device.id;
+            }
+          }
         }
-        const device = matches[0];
-        if (device.linkedAssetId && device.linkedAssetId !== existing?.id) {
-          throw new Error(`Device "${device.hostname}" is already linked to another asset.`);
+        if (deviceError) {
+          if (strictRefs) throw new Error(deviceError);
+          rowWarnings.push(`${deviceError} Imported unlinked.`);
         }
-        const claimedAt = claimedDevices.get(device.id);
-        if (claimedAt !== undefined) {
-          throw new Error(`Device "${device.hostname}" is referenced multiple times in CSV (first at row ${claimedAt}).`);
-        }
-        claimedDevices.set(device.id, row.rowNumber);
-        deviceInstanceId = device.id;
       }
 
       const action: "CREATE" | "UPDATE" | "SKIP" = existing
@@ -646,6 +850,10 @@ export async function importAssetsCsv(
       if (action === "SKIP") {
         skipped += 1;
       } else {
+        for (const msg of rowWarnings) {
+          warnings.push({ rowNumber: row.rowNumber, assetTag, message: msg });
+        }
+
         const createData: Prisma.AssetProfileUncheckedCreateInput = {
           assetTag,
           name,
@@ -655,8 +863,8 @@ export async function importAssetsCsv(
           manufacturer: hasColumn("manufacturer") ? manufacturer || null : undefined,
           modelName: hasColumn("modelName") ? modelName || null : undefined,
           ownerId: hasColumn("ownerEmail") || hasColumn("ownerName") ? owner?.id ?? null : undefined,
-          orgUnitId: hasColumn("department") ? department?.id ?? null : undefined,
-          locationId: hasColumn("location") ? location?.id ?? null : undefined,
+          orgUnitId: hasColumn("department") && !deptPlaceholderKey ? department?.id ?? null : undefined,
+          locationId: hasColumn("location") && !locPlaceholderKey ? location?.id ?? null : undefined,
           purchaseDate: hasColumn("purchaseDate") ? purchaseDate : undefined,
           warrantyExpiry: hasColumn("warrantyExpiry") ? warrantyExpiry : undefined,
           purchaseCostVnd: hasColumn("purchaseCostVnd") ? purchaseCostVnd : undefined,
@@ -673,8 +881,8 @@ export async function importAssetsCsv(
           ...(hasColumn("manufacturer") ? { manufacturer: manufacturer || null } : {}),
           ...(hasColumn("modelName") ? { modelName: modelName || null } : {}),
           ...(hasColumn("ownerEmail") || hasColumn("ownerName") ? { ownerId: owner?.id ?? null } : {}),
-          ...(hasColumn("department") ? { orgUnitId: department?.id ?? null } : {}),
-          ...(hasColumn("location") ? { locationId: location?.id ?? null } : {}),
+          ...(hasColumn("department") && !deptPlaceholderKey ? { orgUnitId: department?.id ?? null } : {}),
+          ...(hasColumn("location") && !locPlaceholderKey ? { locationId: location?.id ?? null } : {}),
           ...(hasColumn("purchaseDate") ? { purchaseDate } : {}),
           ...(hasColumn("warrantyExpiry") ? { warrantyExpiry } : {}),
           ...(hasColumn("purchaseCostVnd") ? { purchaseCostVnd } : {}),
@@ -682,7 +890,14 @@ export async function importAssetsCsv(
           ...(hasColumn("notes") ? { notes: notes || null } : {}),
         };
 
-        mutations.push({ action, existingId: existing?.id, createData, updateData });
+        mutations.push({
+          action,
+          existingId: existing?.id,
+          deptPlaceholderKey,
+          locPlaceholderKey,
+          createData,
+          updateData,
+        });
         if (action === "CREATE") created += 1;
         else updated += 1;
       }
@@ -718,6 +933,15 @@ export async function importAssetsCsv(
     }
   }
 
+  const unitsToCreate: PlannedOrgUnitCreate[] = [...plannedUnits.values()].map(
+    ({ code, name: unitName, kind, parentName }) => ({
+      code,
+      name: unitName,
+      kind,
+      parentName,
+    }),
+  );
+
   const result: AssetCsvImportResult = {
     dryRun,
     mode,
@@ -726,7 +950,10 @@ export async function importAssetsCsv(
     updated,
     skipped,
     failed,
+    autoCreatedUnits: 0,
     errors,
+    warnings,
+    unitsToCreate,
     preview,
   };
 
@@ -743,17 +970,57 @@ export async function importAssetsCsv(
   }
 
   if (mutations.length > 0) {
+    const createdUnitIds = new Map<string, string>();
     await runMutation(async (tx) => {
+      if (autoCreateUnits && plannedUnits.size > 0) {
+        const neededKeys = new Set<string>();
+        for (const mutation of mutations) {
+          if (mutation.deptPlaceholderKey) neededKeys.add(mutation.deptPlaceholderKey);
+          if (mutation.locPlaceholderKey) neededKeys.add(mutation.locPlaceholderKey);
+        }
+        for (const plan of plannedUnits.values()) {
+          if (!neededKeys.has(plan.key)) continue;
+          const unit = await tx.organizationUnit.create({
+            data: {
+              code: plan.code,
+              name: plan.name,
+              kind: plan.kind,
+              parentId: plan.parentId,
+            },
+          });
+          createdUnitIds.set(plan.key, unit.id);
+        }
+      }
+
       for (const mutation of mutations) {
+        const resolvedOrgId = mutation.deptPlaceholderKey
+          ? createdUnitIds.get(mutation.deptPlaceholderKey)
+          : undefined;
+        const resolvedLocId = mutation.locPlaceholderKey
+          ? createdUnitIds.get(mutation.locPlaceholderKey)
+          : undefined;
+
         if (mutation.action === "CREATE") {
-          await tx.assetProfile.create({ data: mutation.createData });
+          await tx.assetProfile.create({
+            data: {
+              ...mutation.createData,
+              ...(resolvedOrgId ? { orgUnitId: resolvedOrgId } : {}),
+              ...(resolvedLocId ? { locationId: resolvedLocId } : {}),
+            },
+          });
         } else if (mutation.existingId) {
           await tx.assetProfile.update({
             where: { id: mutation.existingId },
-            data: mutation.updateData,
+            data: {
+              ...mutation.updateData,
+              ...(resolvedOrgId ? { orgUnitId: resolvedOrgId } : {}),
+              ...(resolvedLocId ? { locationId: resolvedLocId } : {}),
+            },
           });
         }
       }
+
+      result.autoCreatedUnits = createdUnitIds.size;
       await writeAudit(tx, actor, "ASSET_IMPORT_CSV", "AssetProfile", "bulk-import", undefined, {
         filename: filename ?? null,
         mode,
@@ -762,6 +1029,8 @@ export async function importAssetsCsv(
         updated: result.updated,
         skipped: result.skipped,
         failed: result.failed,
+        autoCreatedUnits: result.autoCreatedUnits,
+        warningCount: result.warnings.length,
       });
     });
   }

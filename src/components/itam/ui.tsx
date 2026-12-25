@@ -228,7 +228,7 @@ export function Field({ label, wide, children }: { label: string; wide?: boolean
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Modal({ title, size = "default", onClose, children }: { title: string; size?: "default" | "wide"; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -237,7 +237,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => dialog?.close();
   }, []);
   return (
-    <dialog aria-labelledby={titleId} className="m-auto max-h-[90vh] w-[min(95vw,44rem)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-[0_28px_80px_rgba(0,0,0,0.65)] backdrop:bg-black/75 backdrop:backdrop-blur-xs open:animate-in open:fade-in-0 open:zoom-in-95 open:duration-150" onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
+    <dialog aria-labelledby={titleId} className={cn("m-auto max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-[0_28px_80px_rgba(0,0,0,0.65)] backdrop:bg-black/75 backdrop:backdrop-blur-xs open:animate-in open:fade-in-0 open:zoom-in-95 open:duration-150", size === "wide" ? "w-[min(95vw,60rem)]" : "w-[min(95vw,44rem)]")} onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
       <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
         <h2 className="font-display text-lg font-semibold tracking-tight" id={titleId}>{title}</h2>
         <Button aria-label="Close" onClick={onClose} size="icon" type="button" variant="ghost"><X size={18} /></Button>
