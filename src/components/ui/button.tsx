@@ -3,25 +3,26 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default:
+          "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:bg-[#3a93f5]",
         destructive:
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/30",
         outline:
-          "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground",
+          "border border-input bg-card/70 text-foreground hover:border-white/25 hover:bg-secondary",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
+          "bg-secondary text-secondary-foreground hover:bg-[#1f324a]",
+        ghost: "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground",
+        link: "text-[#59cbe8] underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-11 rounded-xl px-4 py-2 has-[>svg]:px-3",
-        sm: "h-9 gap-1.5 rounded-lg px-3 has-[>svg]:px-2.5",
-        lg: "h-12 rounded-xl px-6 has-[>svg]:px-4",
-        icon: "size-11 rounded-xl",
+        default: "h-10 rounded-lg px-4 py-2 has-[>svg]:px-3.5",
+        sm: "h-8.5 gap-1.5 rounded-md px-3 text-xs has-[>svg]:px-2.5",
+        lg: "h-11 rounded-lg px-6 has-[>svg]:px-5",
+        icon: "size-10 rounded-lg",
       },
     },
     defaultVariants: {

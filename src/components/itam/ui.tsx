@@ -11,9 +11,9 @@ import { cn } from "@/lib/utils";
 import { type ApiError, apiRequest } from "./api";
 
 export const inputClass =
-  "h-11 w-full min-w-0 rounded-xl border bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50";
+  "h-10 w-full min-w-0 rounded-lg border border-input bg-[#0c1522] px-3 text-sm text-foreground placeholder:text-muted-foreground/75 outline-none transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:opacity-50";
 export const textareaClass = cn(inputClass, "h-auto min-h-24 py-2");
-export const linkClass = "font-semibold text-primary underline-offset-4 hover:underline";
+export const linkClass = "font-medium text-[#59cbe8] underline-offset-4 hover:underline";
 
 export function PageHeader({ title, description, back, children }: {
   title: React.ReactNode;
@@ -22,13 +22,13 @@ export function PageHeader({ title, description, back, children }: {
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
       <div className="min-w-0">
-        {back && <Link className={cn(linkClass, "text-sm")} href={back.href}>← {back.label}</Link>}
-        <h1 className="mt-1 text-2xl font-bold tracking-tight break-words sm:text-3xl">{title}</h1>
+        {back && <Link className={cn(linkClass, "text-xs")} href={back.href}>← {back.label}</Link>}
+        <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-foreground break-words sm:text-3xl">{title}</h1>
         {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
       </div>
-      {children && <div className="flex flex-wrap gap-2">{children}</div>}
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
   );
 }
@@ -37,11 +37,12 @@ export function KpiStrip({ items }: { items: { label: string; value: number | un
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
       {items.map((item) => (
-        <Card className="gap-1 py-4 sm:gap-1 sm:py-4" key={item.label}>
+        <Card className="relative gap-1 overflow-hidden py-4 sm:gap-1 sm:py-4" key={item.label}>
+          <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1]/70 via-[#59cbe8]/40 to-transparent" />
           <CardContent>
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{item.label}</p>
-            <p className="mt-1 text-3xl font-bold tabular-nums">{item.value ?? "—"}</p>
-            {item.hint && <p className="text-xs text-muted-foreground">{item.hint}</p>}
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{item.label}</p>
+            <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{item.value ?? "—"}</p>
+            {item.hint && <p className="mt-0.5 text-xs text-muted-foreground">{item.hint}</p>}
           </CardContent>
         </Card>
       ))}
@@ -85,12 +86,12 @@ export function ReadOnlyNotice() {
 
 export function DataTable({ headers, children }: { headers: string[]; children: React.ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-xl border">
-      <table className="w-full min-w-[48rem] text-left text-sm [&_td]:px-3 [&_td]:py-3 [&_td]:align-top [&_th]:px-3 [&_th]:py-2.5">
-        <thead className="bg-muted/50 text-xs uppercase tracking-wider text-muted-foreground">
+    <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+      <table className="w-full min-w-[48rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-3 [&_td]:align-top [&_th]:px-3.5 [&_th]:py-2.5">
+        <thead className="border-b border-border bg-[#0e1726] text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
           <tr>{headers.map((header, index) => <th key={`${header}-${index}`} scope="col">{header}</th>)}</tr>
         </thead>
-        <tbody className="divide-y">{children}</tbody>
+        <tbody className="divide-y divide-white/[0.06]">{children}</tbody>
       </table>
     </div>
   );
@@ -111,9 +112,9 @@ export function Pager({ page, pageSize, total, onChange }: { page: number; pageS
 
 export function Tabs<T extends string>({ tabs, active, onChange }: { tabs: readonly { id: T; label: string }[]; active: T; onChange: (id: T) => void }) {
   return (
-    <div className="flex gap-1 rounded-xl border bg-card p-1" role="tablist">
+    <div className="flex gap-1 rounded-xl border border-border bg-[#0e1726] p-1" role="tablist">
       {tabs.map((tab) => (
-        <button aria-selected={active === tab.id} className={cn("h-9 flex-1 rounded-lg px-4 text-sm font-semibold", active === tab.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")} key={tab.id} onClick={() => onChange(tab.id)} role="tab" type="button">{tab.label}</button>
+        <button aria-selected={active === tab.id} className={cn("h-9 flex-1 cursor-pointer rounded-lg px-4 text-sm font-medium transition-colors", active === tab.id ? "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]" : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground")} key={tab.id} onClick={() => onChange(tab.id)} role="tab" type="button">{tab.label}</button>
       ))}
     </div>
   );
@@ -137,9 +138,9 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => dialog?.close();
   }, []);
   return (
-    <dialog aria-labelledby={titleId} className="m-auto max-h-[90vh] w-[min(95vw,44rem)] overflow-y-auto rounded-2xl border bg-popover p-0 text-popover-foreground backdrop:bg-black/70" onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
-      <div className="flex items-center justify-between gap-4 border-b px-5 py-4">
-        <h2 className="text-lg font-bold" id={titleId}>{title}</h2>
+    <dialog aria-labelledby={titleId} className="m-auto max-h-[90vh] w-[min(95vw,44rem)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-[0_28px_80px_rgba(0,0,0,0.65)] backdrop:bg-black/75 backdrop:backdrop-blur-xs" onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
+      <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
+        <h2 className="font-display text-lg font-semibold tracking-tight" id={titleId}>{title}</h2>
         <Button aria-label="Close" onClick={onClose} size="icon" type="button" variant="ghost"><X size={18} /></Button>
       </div>
       <div className="p-5">{children}</div>

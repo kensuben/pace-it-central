@@ -4,7 +4,7 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-5 rounded-2xl border bg-card/90 py-5 text-card-foreground shadow-[0_12px_35px_rgba(0,0,0,0.08)] sm:gap-6 sm:py-6",
+        "flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card py-5 text-card-foreground shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.03)] sm:gap-5",
         className,
       )}
       data-slot="card"
@@ -16,7 +16,7 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
 function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("grid gap-1.5 px-4 sm:px-6", className)}
+      className={cn("grid gap-1 px-4 sm:px-5", className)}
       data-slot="card-header"
       {...props}
     />
@@ -26,7 +26,7 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
 function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("font-semibold leading-none", className)}
+      className={cn("font-display text-base font-semibold leading-snug tracking-tight", className)}
       data-slot="card-title"
       {...props}
     />
@@ -46,7 +46,7 @@ function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
 function CardContent({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("min-w-0 px-4 sm:px-6", className)}
+      className={cn("min-w-0 px-4 sm:px-5", className)}
       data-slot="card-content"
       {...props}
     />
@@ -56,7 +56,7 @@ function CardContent({ className, ...props }: React.ComponentProps<"div">) {
 function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex items-center px-4 sm:px-6", className)}
+      className={cn("flex items-center px-4 sm:px-5", className)}
       data-slot="card-footer"
       {...props}
     />

@@ -4,13 +4,13 @@ import { expiryState, humanize } from "./format";
 import type { AssetStatus, ItamSource, TicketPriority, TicketSource, TicketStatus } from "./types";
 
 const tones = {
-  green: "border-emerald-400/40 bg-emerald-400/10 text-emerald-300",
-  blue: "border-sky-400/40 bg-sky-400/10 text-sky-300",
-  amber: "border-amber-400/40 bg-amber-400/10 text-amber-300",
-  orange: "border-orange-400/40 bg-orange-400/10 text-orange-300",
-  red: "border-red-400/40 bg-red-400/10 text-red-300",
-  violet: "border-violet-400/40 bg-violet-400/10 text-violet-300",
-  gray: "border-border bg-muted/50 text-muted-foreground",
+  green: "border-emerald-400/30 bg-emerald-500/12 text-emerald-300",
+  blue: "border-[#2885f1]/35 bg-[#2885f1]/14 text-[#7cc2ff]",
+  amber: "border-[#fecd42]/35 bg-[#fecd42]/12 text-[#fecd42]",
+  orange: "border-[#f99a18]/35 bg-[#f99a18]/14 text-[#ffb34d]",
+  red: "border-rose-400/35 bg-rose-500/14 text-rose-300",
+  violet: "border-[#59cbe8]/35 bg-[#59cbe8]/12 text-[#6ce0ff]",
+  gray: "border-border bg-white/[0.04] text-muted-foreground",
 };
 export type Tone = keyof typeof tones;
 

@@ -15,7 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 export const inputClass =
-  "h-10 min-w-0 rounded-xl border bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
+  "h-10 min-w-0 rounded-lg border border-input bg-[#0c1522] px-3 text-sm text-foreground placeholder:text-muted-foreground/75 outline-none transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/25";
 
 export function PageHeader({
   title,
@@ -27,9 +27,9 @@ export function PageHeader({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
           {title}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">{description}</p>
@@ -182,11 +182,12 @@ export function StatTile({
   hint?: string;
 }) {
   return (
-    <div className="rounded-2xl border bg-card/90 p-4">
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+    <div className="relative overflow-hidden rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.03)]">
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1]/70 via-[#59cbe8]/40 to-transparent" />
+      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
         {label}
       </p>
-      <p className="mt-2 text-2xl font-bold">{value}</p>
+      <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{value}</p>
       {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
@@ -226,7 +227,7 @@ export function Modal({
       <div
         aria-label={title}
         aria-modal="true"
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border bg-popover shadow-2xl outline-none"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-popover shadow-[0_28px_80px_rgba(0,0,0,0.65)] outline-none"
         onMouseDown={(event) => event.stopPropagation()}
         ref={ref}
         role="dialog"
@@ -304,12 +305,12 @@ export function DataTable({
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[40rem] text-left text-sm [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_tbody_tr]:border-t">
+      <table className="w-full min-w-[40rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-2.5 [&_td]:align-top [&_tbody_tr]:border-t [&_tbody_tr]:border-white/[0.06]">
         <thead>
           <tr>
             {headers.map((header) => (
               <th
-                className="px-3 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground"
                 key={header}
                 scope="col"
               >

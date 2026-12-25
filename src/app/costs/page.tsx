@@ -34,30 +34,30 @@ export default async function ProjectCostsPage({
   return (
     <AppShell>
       <div className="space-y-8">
-        <header className="overflow-hidden rounded-3xl border bg-gradient-to-br from-emerald-950 via-slate-950 to-slate-900 p-7 text-white shadow-2xl md:p-10">
+        <header className="overflow-hidden rounded-2xl border border-[#2885f1]/25 bg-gradient-to-br from-[#0047af]/85 via-[#0c2340] to-[#111c2b] p-7 text-white shadow-[0_18px_50px_rgba(0,0,0,0.35)] md:p-9">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p className="text-sm font-semibold uppercase tracking-[0.22em] text-emerald-300">
+              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[#6ce0ff]">
                 Project investment cockpit
               </p>
-              <h1 className="mt-3 text-4xl font-bold md:text-5xl">
+              <h1 className="mt-2.5 font-display text-3xl font-semibold md:text-4xl">
                 {summary.scenario.name}
               </h1>
-              <p className="mt-3 max-w-2xl text-slate-300">
+              <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#caf1ff]/80">
                 Tổng mức đầu tư được tính trực tiếp từ inventory và báo giá.
                 Thay model hoặc số lượng thiết bị, dashboard sẽ cập nhật khi dữ
                 liệu được refresh.
               </p>
             </div>
-            <form className="flex gap-2">
+            <form className="flex flex-wrap gap-2">
               <select
-                className="min-w-64 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-white backdrop-blur"
+                className="h-10 min-w-64 rounded-lg border border-white/20 bg-[#0b121c]/60 px-3.5 text-sm text-white backdrop-blur-xs"
                 defaultValue={scenarioId}
                 name="scenarioId"
               >
                 {scenarios.map((scenario) => (
                   <option
-                    className="text-slate-950"
+                    className="bg-[#0b121c] text-white"
                     key={scenario.id}
                     value={scenario.id}
                   >
@@ -65,24 +65,24 @@ export default async function ProjectCostsPage({
                   </option>
                 ))}
               </select>
-              <button className="rounded-xl bg-emerald-400 px-5 py-3 font-bold text-emerald-950">
+              <button className="h-10 cursor-pointer rounded-lg bg-[#2885f1] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#3a93f5]">
                 View
               </button>
             </form>
           </div>
-          <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
-              ["Tổng sau VAT", formatVnd(summary.totalVnd), "text-emerald-300"],
+              ["Tổng sau VAT", formatVnd(summary.totalVnd), "text-[#6ce0ff]"],
               ["Trước VAT", formatVnd(summary.subtotalVnd), "text-white"],
-              ["VAT", formatVnd(summary.vatVnd), "text-amber-300"],
-              ["Thiết bị", `${summary.deviceCount} units`, "text-sky-300"],
+              ["VAT", formatVnd(summary.vatVnd), "text-[#fecd42]"],
+              ["Thiết bị", `${summary.deviceCount} units`, "text-[#abe3fe]"],
             ].map(([label, value, color]) => (
               <div
-                className="rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur"
+                className="rounded-xl border border-white/10 bg-[#0b121c]/40 p-4 backdrop-blur-xs"
                 key={label}
               >
-                <p className="text-sm text-slate-400">{label}</p>
-                <p className={`mt-2 text-2xl font-bold ${color}`}>{value}</p>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#abe3fe]/70">{label}</p>
+                <p className={`mt-1.5 font-display text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
               </div>
             ))}
           </div>
