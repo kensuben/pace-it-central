@@ -9,7 +9,7 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { useResource, useUser } from "@/components/itam/api";
@@ -17,7 +17,7 @@ import { confirmDelete } from "@/components/itam/delete";
 import { EntityFormModal } from "@/components/itam/entity-form-modal";
 import { buildQuery, canEditItam, flattenTree, humanize } from "@/components/itam/format";
 import { OrgChartCanvas } from "@/components/itam/org-chart-canvas";
-import { buildFilteredOrgTree } from "@/components/itam/org-layout";
+import { buildFilteredOrgTree, type OrgChartFilter } from "@/components/itam/org-layout";
 import { Badge } from "@/components/itam/status-badges";
 import type { OrgData, OrgKind, OrgUnit, Person } from "@/components/itam/types";
 import {
@@ -25,8 +25,6 @@ import {
   EmptyState,
   ErrorNotice,
   inputClass,
-  KpiStrip,
-  PageHeader,
   Pager,
   ReadOnlyNotice,
   Select,
@@ -34,6 +32,7 @@ import {
   Tabs,
 } from "@/components/itam/ui";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 50;
 type OrgTab = "departments" | "locations" | "table" | "people";
@@ -42,6 +41,10 @@ type Editing =
   | { type: "unit"; record?: OrgUnit; defaultParentId?: string; defaultKind?: OrgKind }
   | { type: "person"; record?: Person }
   | null;
+
+function isOrgTab(value: string | null): value is OrgTab {
+  return value === "departments" || value === "locations" || value === "table" || value === "people";
+}
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -52,18 +55,33 @@ function initials(name: string): string {
 
 export default function OrganizationPage() {
   const user = useUser();
-  const [tab, setTab] = useState<OrgTab>("departments");
+  const [tab, setTabState] = useState<OrgTab>("departments");
+  const [pendingSelectId, setPendingSelectId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [unitSearch, setUnitSearch] = useState("");
   const [tableKind, setTableKind] = useState<TableKindFilter>("ALL");
   const [filters, setFilters] = useState({ search: "", departmentId: "", locationId: "" });
   const [page, setPage] = useState(1);
 
+  // Restore selected tab from query string on mount without causing SSR mismatch.
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("tab");
+    if (isOrgTab(param) && param !== "departments") {
+      requestAnimationFrame(() => setTabState(param));
+    }
+  }, []);
+
+  const setTab = useCallback((next: OrgTab) => {
+    setTabState(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", next);
+    window.history.replaceState(null, "", url.toString());
+  }, []);
+
   const org = useResource<OrgData>("/api/organization");
   const people = useResource<Person[]>(
     `/api/people${buildQuery({ ...filters, page, pageSize: PAGE_SIZE })}`,
   );
-  // Unfiltered total for the KPI card and tab badge.
   const allPeople = useResource<Person[]>("/api/people?pageSize=1");
 
   const canEdit = canEditItam(user?.role);
@@ -139,28 +157,49 @@ export default function OrganizationPage() {
     if (await confirmDelete(url, label)) reload();
   }
 
+  const handleSwitchTabAndSelect = useCallback(
+    (mode: OrgChartFilter, unitId: string) => {
+      setPendingSelectId(unitId);
+      setTab(mode === "LOCATION" ? "locations" : "departments");
+    },
+    [setTab],
+  );
+
+  const handleViewMembers = useCallback(
+    (unit: OrgUnit) => {
+      setFilters({
+        search: "",
+        departmentId: unit.kind === "DEPARTMENT" ? unit.id : "",
+        locationId: unit.kind === "LOCATION" ? unit.id : "",
+      });
+      setPage(1);
+      setTab("people");
+    },
+    [setTab],
+  );
+
   const tabs = [
     {
       id: "departments" as const,
       label: "Departments",
-      icon: <Layers size={15} />,
+      icon: <Layers size={14} />,
       count: count("DEPARTMENT"),
     },
     {
       id: "locations" as const,
       label: "Locations",
-      icon: <MapPin size={15} />,
+      icon: <MapPin size={14} />,
       count: count("LOCATION"),
     },
     {
       id: "table" as const,
       label: "Structure Table",
-      icon: <ListTree size={15} />,
+      icon: <ListTree size={14} />,
     },
     {
       id: "people" as const,
       label: "People",
-      icon: <Users size={15} />,
+      icon: <Users size={14} />,
       count: peopleTotal,
     },
   ];
@@ -194,7 +233,7 @@ export default function OrganizationPage() {
       </div>
     );
 
-  const renderChart = (mode: "DEPARTMENT" | "LOCATION", tree: typeof departmentTree) => {
+  const renderChart = (mode: OrgChartFilter, tree: typeof departmentTree) => {
     if (org.error) return <ErrorNotice error={org.error} onRetry={org.reload} />;
     if (!org.data) return <Skeleton rows={6} />;
     if (tree.length === 0) {
@@ -220,6 +259,7 @@ export default function OrganizationPage() {
       <OrgChartCanvas
         canEdit={canEdit}
         chartMode={mode}
+        initialSelectedId={pendingSelectId}
         key={mode}
         onAddChild={(parentId) =>
           setEditing({ type: "unit", defaultParentId: parentId, defaultKind: mode })
@@ -228,7 +268,9 @@ export default function OrganizationPage() {
           void remove(`/api/organization/${unit.id}`, `unit ${unit.name}`)
         }
         onEdit={(unit) => setEditing({ type: "unit", record: unit })}
-        tree={tree}
+        onInitialSelectedConsumed={() => setPendingSelectId(null)}
+        onSwitchTabAndSelect={handleSwitchTabAndSelect}
+        onViewMembers={handleViewMembers}
         units={units}
       />
     );
@@ -236,51 +278,63 @@ export default function OrganizationPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6">
-        <PageHeader
-          description="Separate interactive charts for departments and locations, plus the full unit table and people directory."
-          eyebrow="IT Assets & CMDB"
-          title="Organization"
-        >
+      <div className="space-y-3.5 overflow-x-clip">
+        {/* A. Compact Page Header */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#59cbe8]">
+              IT Assets &amp; CMDB
+            </p>
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground">
+              Organization
+            </h1>
+          </div>
           {canEdit && (
-            <Button onClick={add} type="button">
-              <Plus size={16} />
+            <Button className="min-h-10 shrink-0" onClick={add} size="sm" type="button">
+              <Plus size={15} />
               {addLabel}
             </Button>
           )}
-        </PageHeader>
+        </header>
+
         {user && !canEdit && <ReadOnlyNotice />}
 
-        <KpiStrip
-          items={[
-            {
-              label: "Organizations",
-              value: count("ORGANIZATION"),
-              icon: <Building2 size={17} />,
-              tone: "blue",
-            },
-            {
-              label: "Locations",
-              value: count("LOCATION"),
-              icon: <MapPin size={17} />,
-              tone: "cyan",
-            },
-            {
-              label: "Departments",
-              value: count("DEPARTMENT"),
-              icon: <Layers size={17} />,
-              tone: "amber",
-            },
-            {
-              label: "People",
-              value: peopleTotal,
-              icon: <Users size={17} />,
-              tone: "emerald",
-            },
-          ]}
-        />
+        {/* B. Compact Single-Row Statistics Bar */}
+        <div
+          aria-label="Organization summary"
+          className="grid grid-cols-2 divide-y divide-[var(--org-border-subtle)] overflow-hidden rounded-xl border border-[var(--org-border-subtle)] bg-[#0f1a29]/90 sm:flex sm:flex-wrap sm:items-center sm:divide-x sm:divide-y-0"
+        >
+          <StatItem
+            icon={<Building2 size={14} />}
+            label="Organizations"
+            onClick={() => setTab("table")}
+            value={count("ORGANIZATION")}
+          />
+          <StatItem
+            active={tab === "departments"}
+            icon={<Layers size={14} />}
+            label="Departments"
+            onClick={() => setTab("departments")}
+            value={count("DEPARTMENT")}
+          />
+          <StatItem
+            active={tab === "locations"}
+            icon={<MapPin size={14} />}
+            label="Locations"
+            onClick={() => setTab("locations")}
+            value={count("LOCATION")}
+          />
+          <StatItem
+            active={tab === "people"}
+            icon={<Users size={14} />}
+            label="People"
+            onClick={() => setTab("people")}
+            value={peopleTotal}
+          />
+        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* C. Tab Navigation */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <Tabs active={tab} onChange={setTab} tabs={tabs} />
           {tab === "table" && (
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -293,11 +347,12 @@ export default function OrganizationPage() {
                   ] as const
                 ).map(([value, label]) => (
                   <button
-                    className={`cursor-pointer rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1.5 font-medium transition-colors",
                       tableKind === value
                         ? "bg-[#2885f1] text-white"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
                     key={value}
                     onClick={() => setTableKind(value)}
                     type="button"
@@ -324,6 +379,7 @@ export default function OrganizationPage() {
           )}
         </div>
 
+        {/* D. Canvas-First Workspace / Table / People */}
         {tab === "departments" ? (
           renderChart("DEPARTMENT", departmentTree)
         ) : tab === "locations" ? (
@@ -585,5 +641,43 @@ export default function OrganizationPage() {
         />
       )}
     </AppShell>
+  );
+}
+
+function StatItem({
+  label,
+  value,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number | undefined;
+  icon: React.ReactNode;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className={cn(
+        "flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 px-4 py-2 text-left transition-colors hover:bg-white/[0.03] sm:justify-start",
+        active && "bg-[#2885f1]/10",
+      )}
+      onClick={onClick}
+      type="button"
+    >
+      <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        <span className={cn("shrink-0", active ? "text-[#59cbe8]" : "opacity-75")}>{icon}</span>
+        <span className="truncate font-medium">{label}</span>
+      </span>
+      <span
+        className={cn(
+          "font-display text-lg font-semibold tabular-nums leading-none sm:ml-auto",
+          active ? "text-white" : "text-foreground",
+        )}
+      >
+        {value ?? "—"}
+      </span>
+    </button>
   );
 }

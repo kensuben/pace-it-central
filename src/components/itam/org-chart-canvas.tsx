@@ -3,340 +3,382 @@
 import {
   Background,
   BackgroundVariant,
-  Controls,
-  type Edge,
-  Handle,
   MiniMap,
-  type Node,
-  type NodeProps,
-  Position,
+  type NodeChange,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Viewport,
 } from "@xyflow/react";
 import {
+  AlertTriangle,
   ArrowDownUp,
   ArrowLeftRight,
-  Building2,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
-  Layers,
-  Laptop,
+  Crosshair,
+  ListTree,
   Map as MapIcon,
-  MapPin,
   Maximize2,
-  Pencil,
+  Minimize2,
+  Minus,
+  Network,
   Plus,
+  RotateCcw,
+  Scan,
   Search,
-  Server,
-  ShieldCheck,
-  Trash2,
-  Users,
   X,
 } from "lucide-react";
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-import { humanize } from "./format";
+import { OrgDetailDrawer } from "./org-detail-drawer";
 import {
+  analyzeOrgHierarchy,
   computeOrgChartLayout,
-  findMatchingUnitIds,
-  ORG_NODE_HEIGHT,
-  ORG_NODE_WIDTH,
+  computeReadableViewport,
+  extractSubtree,
+  findMatchingUnits,
+  getAncestorIds,
   type OrgChartFilter,
+  type OrgHierarchyTier,
+  type OrgNodeSize,
   type OrgOrientation,
+  resolveOrgTier,
 } from "./org-layout";
-import { Badge, type Tone } from "./status-badges";
-import type { OrgKind, OrgTreeNode, OrgUnit } from "./types";
+import { OrgMobileTree } from "./org-mobile-tree";
+import {
+  OrganizationNode,
+  OrgConnectorEdge,
+  type OrgFlowEdge,
+  type OrgFlowNode,
+} from "./org-node";
+import type { OrgTreeNode, OrgUnit } from "./types";
 
-interface OrgNodeData extends Record<string, unknown> {
-  unit: OrgTreeNode;
-  orientation: OrgOrientation;
-  hasChildren: boolean;
-  isCollapsed: boolean;
-  hiddenDescendantCount: number;
-  selected: boolean;
-  isMatch: boolean;
-  dimmed: boolean;
-  canEdit: boolean;
-  onSelect: (id: string) => void;
-  onToggleCollapse: (id: string) => void;
-  onAddChild: (parentId: string) => void;
+const NODE_TYPES = { organizationNode: OrganizationNode };
+const EDGE_TYPES = { orgConnector: OrgConnectorEdge };
+
+function useMediaMatches(query: string, fallback: boolean): boolean {
+  const [matches, setMatches] = useState(fallback);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const sync = () => setMatches(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, [query]);
+  return matches;
 }
 
-type OrgFlowNode = Node<OrgNodeData, "orgUnit">;
-
-const KIND_STYLES: Record<
-  OrgKind,
-  {
-    topBar: string;
-    surface: string;
-    iconBox: string;
-    tone: Tone;
-    Icon: typeof Building2;
-    minimap: string;
-  }
-> = {
-  ORGANIZATION: {
-    topBar: "from-[#0047af] via-[#2885f1] to-[#59cbe8]",
-    surface:
-      "from-[#0d2852]/95 via-[#0f223d]/95 to-[#0d192b]/95 border-[#2885f1]/45",
-    iconBox: "border-[#59cbe8]/35 bg-[#0047af]/55 text-[#6ce0ff]",
-    tone: "blue",
-    Icon: Building2,
-    minimap: "#2885f1",
-  },
-  LOCATION: {
-    topBar: "from-[#2885f1] to-[#59cbe8]",
-    surface: "from-[#12263f]/95 to-[#0d1a2c]/95 border-[#59cbe8]/30",
-    iconBox: "border-[#59cbe8]/30 bg-[#59cbe8]/15 text-[#6ce0ff]",
-    tone: "violet",
-    Icon: MapPin,
-    minimap: "#59cbe8",
-  },
-  DEPARTMENT: {
-    topBar: "from-[#2885f1]/60 via-[#2885f1]/20 to-transparent",
-    surface: "from-[#142235]/95 to-[#0f1928]/95 border-border",
-    iconBox: "border-white/12 bg-white/[0.06] text-[#9ec5ea]",
-    tone: "gray",
-    Icon: Layers,
-    minimap: "#3b5877",
-  },
-};
-
-function OrgUnitCardNode({ data }: NodeProps<OrgFlowNode>) {
-  const {
-    unit,
-    orientation,
-    hasChildren,
-    isCollapsed,
-    hiddenDescendantCount,
-    selected,
-    isMatch,
-    dimmed,
-    canEdit,
-    onSelect,
-    onToggleCollapse,
-    onAddChild,
-  } = data;
-
-  const style = KIND_STYLES[unit.kind];
-  const Icon = style.Icon;
-  const totalAssets = unit.subtree.assetCount;
-  const totalPeople = unit.subtree.personCount;
-  const activeDevices = unit.subtree.activeDeviceCount;
-  const offlineDevices = unit.subtree.offlineDeviceCount;
-
-  const targetPos = orientation === "TB" ? Position.Top : Position.Left;
-  const sourcePos = orientation === "TB" ? Position.Bottom : Position.Right;
-
-  return (
-    <div
-      className={cn(
-        "group relative flex cursor-pointer flex-col overflow-visible rounded-xl border bg-gradient-to-b text-left shadow-[0_10px_28px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150",
-        style.surface,
-        selected &&
-          "border-[#59cbe8] ring-2 ring-[#59cbe8]/45 shadow-[0_0_0_1px_rgba(89,203,232,0.5),0_14px_38px_rgba(0,71,175,0.45)]",
-        !selected &&
-          isMatch &&
-          "border-[#fecd42] ring-2 ring-[#fecd42]/40 shadow-[0_12px_32px_rgba(254,205,66,0.18)]",
-        !selected && !isMatch && "hover:border-[#59cbe8]/55",
-        dimmed && "opacity-35 hover:opacity-80",
-      )}
-      onClick={() => onSelect(unit.id)}
-      role="button"
-      style={{ width: ORG_NODE_WIDTH, height: ORG_NODE_HEIGHT }}
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect(unit.id);
-        }
-      }}
-    >
-      <Handle
-        className="!size-2 !border-[#0b121c] !bg-[#59cbe8]/60"
-        position={targetPos}
-        type="target"
-      />
-
-      {/* Signature top accent hairline */}
-      <span
-        aria-hidden="true"
-        className={cn("h-[3px] w-full rounded-t-[11px] bg-gradient-to-r", style.topBar)}
-      />
-
-      <div className="flex flex-1 flex-col justify-between px-3 pb-2.5 pt-2">
-        {/* Header row */}
-        <div className="flex items-start gap-2">
-          <span
-            className={cn(
-              "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
-              style.iconBox,
-            )}
-          >
-            <Icon size={14} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-1">
-              <p className="truncate font-display text-[14px] font-semibold leading-tight text-white">
-                {unit.name}
-              </p>
-              {canEdit && (
-                <button
-                  aria-label={`Add child under ${unit.name}`}
-                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border border-transparent text-muted-foreground opacity-0 transition-all hover:border-[#59cbe8]/40 hover:bg-[#2885f1]/25 hover:text-[#6ce0ff] group-hover:opacity-100 focus-visible:opacity-100"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onAddChild(unit.id);
-                  }}
-                  title="Add child unit"
-                  type="button"
-                >
-                  <Plus size={13} />
-                </button>
-              )}
-            </div>
-            <div className="mt-1 flex items-center gap-1.5">
-              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wide text-[#abe3fe]/85">
-                {unit.code}
-              </span>
-              <span className="truncate text-[10px] font-medium uppercase tracking-[0.1em] text-muted-foreground">
-                {humanize(unit.kind)}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Metrics footer */}
-        <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-3 tabular-nums">
-            <span className="inline-flex items-center gap-1" title="Assets (incl. sub-units)">
-              <Laptop className="opacity-70" size={12} />
-              <span className="font-medium text-foreground">{totalAssets}</span>
-            </span>
-            <span className="inline-flex items-center gap-1" title="People (incl. sub-units)">
-              <Users className="opacity-70" size={12} />
-              <span className="font-medium text-foreground">{totalPeople}</span>
-            </span>
-          </div>
-          <span
-            className="inline-flex items-center gap-1.5 tabular-nums"
-            title="Active / Offline Wazuh devices"
-          >
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                offlineDevices > 0
-                  ? "bg-rose-400"
-                  : activeDevices > 0
-                    ? "bg-emerald-400"
-                    : "bg-slate-500",
-              )}
-            />
-            <span className="text-emerald-300">{activeDevices}</span>
-            <span className="opacity-40">/</span>
-            <span className={offlineDevices > 0 ? "text-rose-300" : undefined}>
-              {offlineDevices}
-            </span>
-          </span>
-        </div>
-      </div>
-
-      {/* Expand/collapse pill */}
-      {hasChildren && (
-        <button
-          aria-label={isCollapsed ? `Expand ${unit.name}` : `Collapse ${unit.name}`}
-          className={cn(
-            "absolute z-10 inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-full border border-[#59cbe8]/40 bg-[#0d1c30] px-2 text-[10px] font-semibold text-[#6ce0ff] shadow-[0_4px_12px_rgba(0,0,0,0.5)] transition-all hover:scale-105 hover:bg-[#0047af] hover:text-white",
-            orientation === "TB"
-              ? "bottom-[-11px] left-1/2 -translate-x-1/2"
-              : "right-[-14px] top-1/2 -translate-y-1/2",
-          )}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleCollapse(unit.id);
-          }}
-          type="button"
-        >
-          {isCollapsed ? (
-            <>+{hiddenDescendantCount}</>
-          ) : (
-            <ChevronUp size={11} />
-          )}
-        </button>
-      )}
-
-      <Handle
-        className="!size-2 !border-[#0b121c] !bg-[#59cbe8]/60"
-        position={sourcePos}
-        type="source"
-      />
-    </div>
-  );
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
 }
 
-const NODE_TYPES = { orgUnit: OrgUnitCardNode };
-
-interface CanvasProps {
+export interface OrgChartCanvasProps {
   chartMode: OrgChartFilter;
   units: OrgUnit[];
-  tree: OrgTreeNode[];
   canEdit: boolean;
+  initialSelectedId?: string | null;
+  onInitialSelectedConsumed?: () => void;
+  onSwitchTabAndSelect?: (mode: OrgChartFilter, unitId: string) => void;
+  onViewMembers: (unit: OrgUnit) => void;
   onAddChild: (parentId: string) => void;
   onEdit: (unit: OrgUnit) => void;
   onDelete: (unit: OrgUnit) => void;
 }
 
-function OrgChartInner({
+function OrgChartWorkspaceInner({
   chartMode,
   units,
-  tree,
   canEdit,
+  initialSelectedId,
+  onInitialSelectedConsumed,
+  onSwitchTabAndSelect,
+  onViewMembers,
   onAddChild,
   onEdit,
   onDelete,
-}: CanvasProps) {
-  const { fitView } = useReactFlow();
+}: OrgChartCanvasProps) {
+  const reactFlow = useReactFlow();
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const initialViewportAppliedRef = useRef(false);
+  const preSearchStateRef = useRef<{
+    collapsedIds: Set<string>;
+    viewport: Viewport;
+  } | null>(null);
+
+  const isDesktop = useMediaMatches("(min-width: 1024px)", true);
+  const isMobile = useMediaMatches("(max-width: 767px)", false);
+  const prefersWideMinimap = useMediaMatches("(min-width: 1280px)", true);
+
   const [orientation, setOrientation] = useState<OrgOrientation>("TB");
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [showMinimap, setShowMinimap] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
+  const [focusedBranchId, setFocusedBranchId] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [mobileViewOverride, setMobileViewOverride] = useState<"tree" | "chart" | null>(null);
+  const [minimapOverride, setMinimapOverride] = useState<boolean | null>(null);
+  const [zoomPct, setZoomPct] = useState(92);
+  const [measuredSizes, setMeasuredSizes] = useState<Map<string, OrgNodeSize>>(() => new Map());
 
-  const visibleUnits = useMemo(
-    () => units.filter((u) => u.kind === "ORGANIZATION" || u.kind === chartMode),
+  // Search state
+  const [searchInput, setSearchInput] = useState("");
+  const debouncedSearch = useDebouncedValue(searchInput, 180);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchHighlightIdx, setSearchHighlightIdx] = useState(0);
+
+  const viewMode: "tree" | "chart" = mobileViewOverride ?? (isMobile ? "tree" : "chart");
+  const showMinimap = minimapOverride ?? prefersWideMinimap;
+
+  const hierarchy = useMemo(
+    () => analyzeOrgHierarchy(units, chartMode),
     [units, chartMode],
   );
+  const fullTree = hierarchy.tree;
+  const fullTierById = useMemo(() => {
+    const map = new Map<string, OrgHierarchyTier>();
+    const walk = (node: OrgTreeNode, depth: number) => {
+      map.set(node.id, resolveOrgTier(node.kind, depth));
+      for (const child of node.children) walk(child, depth + 1);
+    };
+    for (const root of fullTree) walk(root, 0);
+    return map;
+  }, [fullTree]);
+  const activeTree = useMemo(
+    () => extractSubtree(fullTree, focusedBranchId),
+    [fullTree, focusedBranchId],
+  );
+
   const byId = useMemo(
     () => new Map(units.map((unit) => [unit.id, unit])),
     [units],
   );
+
   const childrenByParent = useMemo(() => {
     const map = new Map<string, OrgUnit[]>();
-    for (const unit of visibleUnits) {
+    for (const unit of units) {
       if (!unit.parentId) continue;
+      if (unit.kind !== "ORGANIZATION" && unit.kind !== chartMode) continue;
       const list = map.get(unit.parentId);
       if (list) list.push(unit);
       else map.set(unit.parentId, [unit]);
     }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    }
     return map;
-  }, [visibleUnits]);
+  }, [units, chartMode]);
 
-  const matchIds = useMemo(
-    () => findMatchingUnitIds(visibleUnits, search),
-    [visibleUnits, search],
+  // Search across ALL units (organizations, departments, locations, codes, teams).
+  const searchResults = useMemo(
+    () => findMatchingUnits(units, debouncedSearch),
+    [units, debouncedSearch],
   );
-  const hasSearch = search.trim().length > 0;
+  const matchIds = useMemo(
+    () => new Set(searchResults.map((unit) => unit.id)),
+    [searchResults],
+  );
+  const hasSearch = debouncedSearch.trim().length > 0;
+
+  // Highlight path from root to selected node or search matches.
+  const activePathIds = useMemo(() => {
+    const set = new Set<string>();
+    if (selectedId) {
+      for (const id of getAncestorIds(fullTree, selectedId)) set.add(id);
+    }
+    return set;
+  }, [fullTree, selectedId]);
+
+  const searchPathIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!hasSearch) return set;
+    for (const matchId of matchIds) {
+      for (const id of getAncestorIds(fullTree, matchId)) set.add(id);
+    }
+    return set;
+  }, [fullTree, hasSearch, matchIds]);
 
   const layout = useMemo(
-    () => computeOrgChartLayout(tree, { orientation, collapsedIds }),
-    [tree, orientation, collapsedIds],
+    () => computeOrgChartLayout(activeTree, { orientation, collapsedIds, measuredSizes }),
+    [activeTree, orientation, collapsedIds, measuredSizes],
   );
+
+  const applyReadableViewport = useCallback(
+    (targetLayout = layout, targetOrientation = orientation, duration = 0) => {
+      const el = canvasWrapRef.current;
+      if (!el) return;
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (width <= 0 || height <= 0) return;
+      const vp = computeReadableViewport(targetLayout, width, height, targetOrientation);
+      void reactFlow.setViewport(vp, { duration });
+      setZoomPct(Math.round(vp.zoom * 100));
+    },
+    [layout, orientation, reactFlow],
+  );
+
+  // Measure actual rendered React Flow node boxes once and feed deltas > 2px back safely.
+  const handleNodesChange = useCallback((changes: NodeChange<OrgFlowNode>[]) => {
+    let updated: Map<string, OrgNodeSize> | null = null;
+    for (const change of changes) {
+      if (change.type !== "dimensions" || !change.dimensions) continue;
+      const w = Math.round(change.dimensions.width);
+      const h = Math.round(change.dimensions.height);
+      if (w < 100 || h < 40) continue;
+      const current = measuredSizes.get(change.id);
+      if (!current || Math.abs(current.width - w) > 2 || Math.abs(current.height - h) > 2) {
+        if (!updated) updated = new Map(measuredSizes);
+        updated.set(change.id, { width: w, height: h });
+      }
+    }
+    if (updated) {
+      setMeasuredSizes(updated);
+    }
+  }, [measuredSizes]);
+
+  // Apply readable 85–100% initial viewport once container has real dimensions.
+  useEffect(() => {
+    if (viewMode !== "chart") {
+      initialViewportAppliedRef.current = false;
+      return;
+    }
+    const el = canvasWrapRef.current;
+    if (!el) return;
+
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      if (!initialViewportAppliedRef.current && el.clientWidth > 0 && el.clientHeight > 0 && layout.nodes.length > 0) {
+        initialViewportAppliedRef.current = true;
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => applyReadableViewport(layout, orientation, 0));
+      }
+    });
+    ro.observe(el);
+
+    if (!initialViewportAppliedRef.current && el.clientWidth > 0 && el.clientHeight > 0 && layout.nodes.length > 0) {
+      initialViewportAppliedRef.current = true;
+      rafId = requestAnimationFrame(() => applyReadableViewport(layout, orientation, 0));
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [viewMode, layout, orientation, applyReadableViewport]);
+
+  // Center on a specific node ID at a readable zoom (expands ancestors first).
+  const focusOnUnit = useCallback(
+    (unitId: string, opts?: { rememberPreSearch?: boolean }) => {
+      const targetUnit = byId.get(unitId);
+      if (!targetUnit) return;
+
+      // Cross-tab redirect when selecting a Location from Departments (or vice versa).
+      if (
+        targetUnit.kind !== "ORGANIZATION" &&
+        targetUnit.kind !== chartMode &&
+        onSwitchTabAndSelect
+      ) {
+        onSwitchTabAndSelect(targetUnit.kind, unitId);
+        return;
+      }
+
+      if (opts?.rememberPreSearch && !preSearchStateRef.current) {
+        preSearchStateRef.current = {
+          collapsedIds: new Set(collapsedIds),
+          viewport: reactFlow.getViewport(),
+        };
+      }
+
+      const ancestors = getAncestorIds(fullTree, unitId);
+      const nextCollapsed = new Set(collapsedIds);
+      for (const id of ancestors) {
+        if (id !== unitId) nextCollapsed.delete(id);
+      }
+      setCollapsedIds(nextCollapsed);
+      setSelectedId(unitId);
+      setSearchOpen(false);
+
+      // Compute the target position directly from the layout engine so centering works immediately.
+      const nextTree = extractSubtree(fullTree, focusedBranchId && ancestors.includes(focusedBranchId) ? focusedBranchId : null);
+      if (focusedBranchId && !ancestors.includes(focusedBranchId)) {
+        setFocusedBranchId(null);
+      }
+      const nextLayout = computeOrgChartLayout(nextTree, {
+        orientation,
+        collapsedIds: nextCollapsed,
+        measuredSizes,
+      });
+      const positioned = nextLayout.nodes.find((n) => n.node.id === unitId);
+      if (positioned && canvasWrapRef.current) {
+        const zoom = Math.max(0.88, Math.min(1, reactFlow.getZoom() < 0.85 ? 0.95 : reactFlow.getZoom()));
+        const cx = positioned.x + positioned.width / 2;
+        const cy = positioned.y + positioned.height / 2;
+        const vw = canvasWrapRef.current.clientWidth;
+        const vh = canvasWrapRef.current.clientHeight;
+        void reactFlow.setViewport(
+          { x: vw / 2 - cx * zoom, y: vh / 2 - cy * zoom, zoom },
+          { duration: 300 },
+        );
+        setZoomPct(Math.round(zoom * 100));
+      }
+    },
+    [
+      byId,
+      chartMode,
+      onSwitchTabAndSelect,
+      collapsedIds,
+      reactFlow,
+      fullTree,
+      focusedBranchId,
+      orientation,
+      measuredSizes,
+    ],
+  );
+
+  // Handle cross-tab jump selection cleanly.
+  const consumedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialSelectedId || consumedRef.current === initialSelectedId) return;
+    consumedRef.current = initialSelectedId;
+    requestAnimationFrame(() => {
+      focusOnUnit(initialSelectedId);
+      onInitialSelectedConsumed?.();
+    });
+  }, [initialSelectedId, focusOnUnit, onInitialSelectedConsumed]);
+
+  // Close search dropdown on outside click and Escape exits fullscreen/drawer.
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!searchContainerRef.current?.contains(event.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (searchOpen) setSearchOpen(false);
+      else if (selectedId) setSelectedId(null);
+      else if (fullscreen) setFullscreen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [searchOpen, selectedId, fullscreen]);
 
   const handleToggleCollapse = useCallback((id: string) => {
     setCollapsedIds((prev) => {
@@ -347,97 +389,163 @@ function OrgChartInner({
     });
   }, []);
 
-  const focusNode = useCallback(
-    (id: string) => {
-      setSelectedId(id);
-      requestAnimationFrame(() => {
-        void fitView({ nodes: [{ id }], duration: 350, maxZoom: 1.1, padding: 0.45 });
+  const handleClearSearch = useCallback(() => {
+    setSearchInput("");
+    setSearchOpen(false);
+    setSearchHighlightIdx(0);
+    if (preSearchStateRef.current) {
+      const { collapsedIds: savedCollapsed, viewport: savedViewport } = preSearchStateRef.current;
+      preSearchStateRef.current = null;
+      setCollapsedIds(savedCollapsed);
+      void reactFlow.setViewport(savedViewport, { duration: 260 });
+      setZoomPct(Math.round(savedViewport.zoom * 100));
+    }
+  }, [reactFlow]);
+
+  const handleOrientationChange = useCallback(
+    (next: OrgOrientation) => {
+      setOrientation(next);
+      const nextLayout = computeOrgChartLayout(activeTree, {
+        orientation: next,
+        collapsedIds,
+        measuredSizes,
       });
+      requestAnimationFrame(() => applyReadableViewport(nextLayout, next, 260));
     },
-    [fitView],
+    [activeTree, collapsedIds, measuredSizes, applyReadableViewport],
   );
 
-  const fitAll = useCallback(() => {
-    void fitView({ duration: 320, padding: 0.16, maxZoom: 1.05 });
-  }, [fitView]);
+  const handleFocusBranch = useCallback(
+    (branchId: string | null) => {
+      setFocusedBranchId(branchId);
+      if (branchId) {
+        setSearchInput("");
+        setSearchOpen(false);
+        preSearchStateRef.current = null;
+      }
+      const nextCollapsed = new Set(collapsedIds);
+      if (branchId) nextCollapsed.delete(branchId);
+      setCollapsedIds(nextCollapsed);
+      const nextTree = extractSubtree(fullTree, branchId);
+      const nextLayout = computeOrgChartLayout(nextTree, {
+        orientation,
+        collapsedIds: nextCollapsed,
+        measuredSizes,
+      });
+      requestAnimationFrame(() => applyReadableViewport(nextLayout, orientation, 280));
+    },
+    [collapsedIds, fullTree, orientation, measuredSizes, applyReadableViewport],
+  );
 
-  const collapseSubLevels = useCallback(() => {
+  const handleExpandAll = useCallback(() => {
+    setCollapsedIds(new Set());
+  }, []);
+
+  const handleCollapseAll = useCallback(() => {
     const ids = new Set<string>();
     const walk = (node: OrgTreeNode, depth: number) => {
-      if (depth >= 2 && node.children.length > 0) ids.add(node.id);
+      if (depth >= 1 && node.children.length > 0) ids.add(node.id);
       for (const child of node.children) walk(child, depth + 1);
     };
-    for (const root of tree) walk(root, 0);
+    for (const root of activeTree) walk(root, 0);
     setCollapsedIds(ids);
-    requestAnimationFrame(() => fitAll());
-  }, [tree, fitAll]);
+  }, [activeTree]);
 
-  const expandAll = useCallback(() => {
-    setCollapsedIds(new Set());
-    requestAnimationFrame(() => fitAll());
-  }, [fitAll]);
+  const handleFitView = useCallback(() => {
+    void reactFlow.fitView({ padding: 0.14, minZoom: 0.2, maxZoom: 1.15, duration: 300 });
+  }, [reactFlow]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setSelectedId(null);
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  const handleResetView = useCallback(() => {
+    applyReadableViewport(layout, orientation, 280);
+  }, [applyReadableViewport, layout, orientation]);
 
   const nodes: OrgFlowNode[] = useMemo(
     () =>
-      layout.nodes.map((item) => ({
-        id: item.node.id,
-        type: "orgUnit",
-        position: { x: item.x, y: item.y },
-        draggable: false,
-        data: {
-          unit: item.node,
-          orientation,
-          hasChildren: item.hasChildren,
-          isCollapsed: item.isCollapsed,
-          hiddenDescendantCount: item.hiddenDescendantCount,
-          selected: selectedId === item.node.id,
-          isMatch: matchIds.has(item.node.id),
-          dimmed: hasSearch && !matchIds.has(item.node.id),
-          canEdit,
-          onSelect: setSelectedId,
-          onToggleCollapse: handleToggleCollapse,
-          onAddChild,
-        },
-      })),
+      layout.nodes.map((item) => {
+        const isMatch = matchIds.has(item.node.id);
+        const isSelected = selectedId === item.node.id;
+        const isOnActivePath = activePathIds.has(item.node.id);
+        const isOnSearchPath = searchPathIds.has(item.node.id);
+        const dimmed =
+          (hasSearch && !isMatch && !isOnSearchPath) ||
+          (!hasSearch && !focusedBranchId && selectedId !== null && !isOnActivePath && item.node.parentId !== selectedId);
+
+        return {
+          id: item.node.id,
+          type: "organizationNode",
+          position: { x: item.x, y: item.y },
+          width: item.width,
+          height: item.height,
+          draggable: false,
+          selectable: false,
+          data: {
+            unit: item.node,
+            tier: fullTierById.get(item.node.id) ?? item.tier,
+            orientation,
+            hasChildren: item.hasChildren,
+            directChildCount: item.directChildCount,
+            isCollapsed: item.isCollapsed,
+            hiddenDescendantCount: item.hiddenDescendantCount,
+            selected: isSelected,
+            isMatch,
+            isOnActivePath: isOnActivePath || isOnSearchPath,
+            dimmed,
+            canEdit,
+            onSelect: setSelectedId,
+            onToggleCollapse: handleToggleCollapse,
+            onAddChild,
+          },
+        };
+      }),
     [
       layout.nodes,
       orientation,
-      selectedId,
       matchIds,
+      selectedId,
+      activePathIds,
+      searchPathIds,
       hasSearch,
+      focusedBranchId,
+      fullTierById,
       canEdit,
       handleToggleCollapse,
       onAddChild,
     ],
   );
 
-  const edges: Edge[] = useMemo(
+  const edges: OrgFlowEdge[] = useMemo(
     () =>
       layout.edges.map((edge) => {
-        const active =
+        const onSelectedPath =
           selectedId !== null &&
-          (edge.source === selectedId || edge.target === selectedId);
+          ((activePathIds.has(edge.source) && activePathIds.has(edge.target)) ||
+            edge.source === selectedId);
+        const onSearchPath =
+          hasSearch &&
+          searchPathIds.has(edge.source) &&
+          searchPathIds.has(edge.target);
+        const dimmed =
+          (hasSearch && !onSearchPath) ||
+          (!hasSearch && !focusedBranchId && selectedId !== null && !onSelectedPath);
+
         return {
           id: edge.id,
           source: edge.source,
           target: edge.target,
-          type: "smoothstep",
-          animated: active,
-          style: {
-            stroke: active ? "#59cbe8" : "rgba(89, 203, 232, 0.32)",
-            strokeWidth: active ? 2.25 : 1.5,
+          sourceHandle: edge.sourceHandle,
+          targetHandle: edge.targetHandle,
+          type: "orgConnector",
+          data: {
+            kind: edge.kind,
+            busCoord: edge.busCoord,
+            waypoints: edge.waypoints,
+            active: onSelectedPath,
+            isSearchPath: onSearchPath,
+            dimmed,
           },
         };
       }),
-    [layout.edges, selectedId],
+    [layout.edges, selectedId, activePathIds, hasSearch, focusedBranchId, searchPathIds],
   );
 
   const selectedUnit = selectedId ? byId.get(selectedId) ?? null : null;
@@ -447,403 +555,473 @@ function OrgChartInner({
   const selectedChildren = selectedUnit
     ? childrenByParent.get(selectedUnit.id) ?? []
     : [];
+  const selectedPathUnits = useMemo(() => {
+    if (!selectedUnit) return [];
+    const chain: OrgUnit[] = [];
+    const seen = new Set<string>();
+    let cur: OrgUnit | undefined = selectedUnit;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return chain;
+  }, [selectedUnit, byId]);
+
+  const focusBreadcrumbUnits = useMemo(() => {
+    if (!focusedBranchId) return [];
+    return getAncestorIds(fullTree, focusedBranchId)
+      .map((id) => byId.get(id))
+      .filter((u): u is OrgUnit => Boolean(u));
+  }, [focusedBranchId, fullTree, byId]);
 
   return (
-    <div className="relative h-[68vh] min-h-[34rem] w-full overflow-hidden rounded-2xl border border-[#2885f1]/25 bg-[#09111b] shadow-[0_18px_50px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)]">
-      {/* Subtle top-left PACE executive glow */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -left-24 -top-24 z-0 size-80 rounded-full bg-[#0047af]/20 blur-3xl"
-      />
-
-      {/* Floating glass command toolbar */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-[#0c1522]/90 p-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-              size={14}
-            />
-            <input
-              aria-label="Search org chart"
-              className="h-8 w-52 rounded-lg border border-transparent bg-white/[0.05] pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-[#59cbe8]/60 sm:w-64"
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search unit, code, team…"
-              type="search"
-              value={search}
-            />
-          </div>
-          {hasSearch && (
+    <div
+      className={cn(
+        "flex flex-col overflow-hidden border border-[var(--org-border-subtle)] bg-[var(--org-canvas-bg)] shadow-[0_14px_40px_rgba(0,0,0,0.38)]",
+        fullscreen
+          ? "fixed inset-0 z-50 h-dvh w-dvw rounded-none border-0"
+          : "h-[calc(100dvh-19.5rem)] min-h-[26rem] w-full rounded-xl md:h-[calc(100dvh-18.5rem)] xl:h-[calc(100dvh-21.75rem)]",
+      )}
+    >
+      {/* Docked Workspace Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--org-border-subtle)] bg-[#0c1522] px-3 py-2">
+        {/* Search combobox */}
+        <div className="relative min-w-0 flex-1 sm:max-w-xs" ref={searchContainerRef}>
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            size={14}
+          />
+          <input
+            aria-activedescendant={
+              searchOpen && searchResults[searchHighlightIdx]
+                ? `org-search-opt-${searchResults[searchHighlightIdx].id}`
+                : undefined
+            }
+            aria-autocomplete="list"
+            aria-controls="org-search-listbox"
+            aria-expanded={searchOpen && searchInput.trim().length > 0}
+            aria-label="Search organization"
+            className="h-9 min-h-9 w-full rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] pl-8 pr-8 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-[#59cbe8] focus-visible:ring-2 focus-visible:ring-[#59cbe8]/25"
+            onChange={(event) => {
+              setSearchInput(event.target.value);
+              setSearchOpen(true);
+              setSearchHighlightIdx(0);
+            }}
+            onFocus={() => {
+              if (searchInput.trim().length > 0) setSearchOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (!searchOpen || searchResults.length === 0) return;
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setSearchHighlightIdx((i) => Math.min(i + 1, searchResults.length - 1));
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setSearchHighlightIdx((i) => Math.max(i - 1, 0));
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                const hit = searchResults[searchHighlightIdx];
+                if (hit) focusOnUnit(hit.id, { rememberPreSearch: true });
+              }
+            }}
+            placeholder="Search department, code, location…"
+            role="combobox"
+            type="search"
+            value={searchInput}
+          />
+          {searchInput && (
             <button
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[#fecd42]/40 bg-[#fecd42]/12 px-2 text-[11px] font-semibold text-[#fecd42] transition-colors hover:bg-[#fecd42]/20"
-              onClick={() => {
-                if (matchIds.size > 0) {
-                  void fitView({
-                    nodes: [...matchIds].map((id) => ({ id })),
-                    duration: 350,
-                    padding: 0.35,
-                    maxZoom: 1.05,
-                  });
-                }
-              }}
+              aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+              onClick={handleClearSearch}
               type="button"
             >
-              {matchIds.size} match{matchIds.size === 1 ? "" : "es"}
+              <X size={13} />
             </button>
+          )}
+
+          {searchOpen && searchInput.trim().length > 0 && (
+            <div
+              className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 max-h-64 overflow-y-auto rounded-lg border border-[var(--org-border-strong)] bg-[#0f1a2a] p-1 shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+              id="org-search-listbox"
+              role="listbox"
+            >
+              {searchResults.length === 0 ? (
+                <p className="px-3 py-2 text-xs text-muted-foreground">No matching units found.</p>
+              ) : (
+                searchResults.slice(0, 12).map((unit, idx) => {
+                  const otherTab = unit.kind !== "ORGANIZATION" && unit.kind !== chartMode;
+                  return (
+                    <button
+                      aria-selected={idx === searchHighlightIdx}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors",
+                        idx === searchHighlightIdx
+                          ? "bg-[#2885f1]/20 text-white"
+                          : "text-foreground hover:bg-white/[0.05]",
+                      )}
+                      id={`org-search-opt-${unit.id}`}
+                      key={unit.id}
+                      onClick={() => focusOnUnit(unit.id, { rememberPreSearch: true })}
+                      role="option"
+                      type="button"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium">{unit.name}</span>
+                        <span className="block truncate text-[10.5px] text-muted-foreground">
+                          {unit.code}
+                          {unit.supportTeam ? ` · ${unit.supportTeam}` : ""}
+                        </span>
+                      </span>
+                      <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+                        {otherTab ? `${unit.kind === "LOCATION" ? "Loc" : "Dept"} ↗` : unit.kind.slice(0, 4)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           )}
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-xl border border-border bg-[#0c1522]/90 p-1 shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md">
+        {/* Right Toolbar Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Mobile Tree vs Chart switcher */}
+          <div className="inline-flex rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] p-0.5 md:hidden">
+            <button
+              aria-pressed={viewMode === "tree"}
+              className={cn(
+                "inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium",
+                viewMode === "tree" ? "bg-[#2885f1] text-white" : "text-muted-foreground",
+              )}
+              onClick={() => setMobileViewOverride("tree")}
+              type="button"
+            >
+              <ListTree size={13} />
+              Tree
+            </button>
+            <button
+              aria-pressed={viewMode === "chart"}
+              className={cn(
+                "inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium",
+                viewMode === "chart" ? "bg-[#2885f1] text-white" : "text-muted-foreground",
+              )}
+              onClick={() => setMobileViewOverride("chart")}
+              type="button"
+            >
+              <Network size={13} />
+              Chart
+            </button>
+          </div>
+
+          {viewMode === "chart" && (
+            <>
+              <div className="inline-flex rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] p-0.5">
+                <button
+                  aria-pressed={orientation === "TB"}
+                  className={cn(
+                    "inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
+                    orientation === "TB"
+                      ? "bg-[#2885f1] text-white"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => handleOrientationChange("TB")}
+                  title="Top-to-bottom layout"
+                  type="button"
+                >
+                  <ArrowDownUp size={13} />
+                  <span className="hidden sm:inline">Vertical</span>
+                </button>
+                <button
+                  aria-pressed={orientation === "LR"}
+                  className={cn(
+                    "inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
+                    orientation === "LR"
+                      ? "bg-[#2885f1] text-white"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => handleOrientationChange("LR")}
+                  title="Left-to-right layout"
+                  type="button"
+                >
+                  <ArrowLeftRight size={13} />
+                  <span className="hidden sm:inline">Horizontal</span>
+                </button>
+              </div>
+
+              <button
+                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-[#59cbe8]/40 hover:text-foreground"
+                onClick={handleExpandAll}
+                title="Expand all branches"
+                type="button"
+              >
+                <ChevronDown size={13} />
+                <span className="hidden lg:inline">Expand all</span>
+              </button>
+              <button
+                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-[#59cbe8]/40 hover:text-foreground"
+                onClick={handleCollapseAll}
+                title="Collapse deeper branches"
+                type="button"
+              >
+                <ChevronUp size={13} />
+                <span className="hidden lg:inline">Collapse</span>
+              </button>
+            </>
+          )}
+
           <button
-            className={cn(
-              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors",
-              orientation === "TB"
-                ? "bg-[#2885f1] text-white"
-                : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
-            )}
-            onClick={() => {
-              setOrientation("TB");
-              requestAnimationFrame(() => fitAll());
-            }}
-            title="Top-to-bottom layout"
+            aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            className="grid size-9 cursor-pointer place-items-center rounded-lg border border-[var(--org-border-subtle)] bg-[#08101a] text-muted-foreground transition-colors hover:border-[#59cbe8]/40 hover:text-foreground"
+            onClick={() => setFullscreen((prev) => !prev)}
+            title={fullscreen ? "Exit fullscreen" : "Fullscreen focus mode"}
             type="button"
           >
-            <ArrowDownUp size={13} />
-            Vertical
-          </button>
-          <button
-            className={cn(
-              "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors",
-              orientation === "LR"
-                ? "bg-[#2885f1] text-white"
-                : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
-            )}
-            onClick={() => {
-              setOrientation("LR");
-              requestAnimationFrame(() => fitAll());
-            }}
-            title="Left-to-right layout"
-            type="button"
-          >
-            <ArrowLeftRight size={13} />
-            Horizontal
-          </button>
-          <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
-          <button
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
-            onClick={expandAll}
-            title="Expand all units"
-            type="button"
-          >
-            <ChevronDown size={13} />
-            Expand
-          </button>
-          <button
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
-            onClick={collapseSubLevels}
-            title="Collapse deeper departments"
-            type="button"
-          >
-            <ChevronUp size={13} />
-            Collapse
-          </button>
-          <button
-            aria-label="Fit chart to view"
-            className="grid size-8 cursor-pointer place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
-            onClick={fitAll}
-            title="Fit view"
-            type="button"
-          >
-            <Maximize2 size={13} />
-          </button>
-          <button
-            aria-label="Toggle minimap"
-            className={cn(
-              "grid size-8 cursor-pointer place-items-center rounded-lg transition-colors",
-              showMinimap
-                ? "bg-[#2885f1]/20 text-[#59cbe8]"
-                : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
-            )}
-            onClick={() => setShowMinimap((prev) => !prev)}
-            title="Toggle minimap"
-            type="button"
-          >
-            <MapIcon size={13} />
+            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
         </div>
       </div>
 
-      {/* Interactive React Flow Canvas */}
-      <ReactFlow
-        className="pace-flow"
-        edges={edges}
-        fitView
-        fitViewOptions={{ padding: 0.14, minZoom: 0.52, maxZoom: 1.05 }}
-        maxZoom={1.75}
-        minZoom={0.28}
-        nodes={nodes}
-        nodesConnectable={false}
-        nodesDraggable={false}
-        nodeTypes={NODE_TYPES}
-        onPaneClick={() => setSelectedId(null)}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background
-          color="rgba(89, 203, 232, 0.13)"
-          gap={26}
-          size={1.2}
-          variant={BackgroundVariant.Dots}
-        />
-        <Controls showInteractive={false} />
-        {showMinimap && (
-          <MiniMap
-            nodeColor={(node) => {
-              const kind = (node.data as OrgNodeData).unit.kind;
-              return KIND_STYLES[kind].minimap;
-            }}
-            pannable
-            zoomable
-          />
-        )}
-      </ReactFlow>
-
-      {/* Legend chip */}
-      <div className="pointer-events-none absolute bottom-3 left-14 z-10 hidden items-center gap-3 rounded-lg border border-border bg-[#0c1522]/85 px-3 py-1.5 text-[11px] text-muted-foreground backdrop-blur-md sm:flex">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-[#2885f1]" />
-          Organization
-        </span>
-        {chartMode === "LOCATION" ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full bg-[#59cbe8]" />
-            Location
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full bg-[#3b5877]" />
-            Department
-          </span>
-        )}
-      </div>
-
-      {/* Slide-over detail inspector */}
-      {selectedUnit && (
-        <aside
-          aria-label={`Details for ${selectedUnit.name}`}
-          className="pace-fade-up absolute bottom-3 right-3 top-16 z-30 flex w-[min(92vw,21rem)] flex-col overflow-hidden rounded-xl border border-[#2885f1]/35 bg-[#0e1928]/96 shadow-[0_24px_60px_rgba(0,0,0,0.65)] backdrop-blur-xl"
+      {/* Data Integrity Warning (only if invalid links/cycles exist) */}
+      {hierarchy.issues.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-2 border-b border-amber-400/25 bg-amber-400/10 px-4 py-2 text-xs text-amber-200"
+          role="alert"
         >
-          <span
-            aria-hidden="true"
-            className={cn(
-              "h-[3px] w-full bg-gradient-to-r",
-              KIND_STYLES[selectedUnit.kind].topBar,
-            )}
-          />
-          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Badge tone={KIND_STYLES[selectedUnit.kind].tone}>
-                  {humanize(selectedUnit.kind)}
-                </Badge>
-                <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#abe3fe]">
-                  {selectedUnit.code}
-                </span>
-              </div>
-              <h3 className="mt-2 truncate font-display text-lg font-semibold text-white">
-                {selectedUnit.name}
-              </h3>
-              {selectedParent && (
+          <AlertTriangle className="shrink-0 text-[#ffc942]" size={14} />
+          <span>
+            {hierarchy.issues.length} hierarchy issue{hierarchy.issues.length === 1 ? "" : "s"} detected:{" "}
+            {hierarchy.issues
+              .slice(0, 3)
+              .map((issue) => `${issue.unitName} (${issue.kind === "CYCLE" ? "cycle" : "missing parent"})`)
+              .join(", ")}
+            {hierarchy.issues.length > 3 ? ` +${hierarchy.issues.length - 3} more` : ""}. Shown safely at root level.
+          </span>
+        </div>
+      )}
+
+      {/* Focus Branch Breadcrumb Bar */}
+      {viewMode === "chart" && focusedBranchId && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--org-border-subtle)] bg-[#0b1625] px-4 py-2 text-xs">
+          <Crosshair className="shrink-0 text-[#59cbe8]" size={13} />
+          <button
+            className="cursor-pointer font-medium text-[#59cbe8] hover:underline"
+            onClick={() => handleFocusBranch(null)}
+            type="button"
+          >
+            All Organization
+          </button>
+          {focusBreadcrumbUnits.map((unit) => {
+            const isCurrent = unit.id === focusedBranchId;
+            return (
+              <span className="inline-flex items-center gap-1.5" key={unit.id}>
+                <span className="text-muted-foreground/50">/</span>
                 <button
-                  className="mt-1 inline-flex cursor-pointer items-center gap-1 text-xs text-[#59cbe8] hover:underline"
-                  onClick={() => focusNode(selectedParent.id)}
+                  className={cn(
+                    "cursor-pointer truncate max-w-44",
+                    isCurrent ? "font-semibold text-white" : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => handleFocusBranch(unit.id)}
                   type="button"
                 >
-                  ↑ {selectedParent.name}
+                  {unit.name}
                 </button>
-              )}
-            </div>
-            <button
-              aria-label="Close inspector"
-              className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
-              onClick={() => setSelectedId(null)}
-              type="button"
-            >
-              <X size={16} />
-            </button>
+              </span>
+            );
+          })}
+          <Button
+            className="ml-auto h-7 px-2.5 text-xs"
+            onClick={() => handleFocusBranch(null)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Show full organization
+          </Button>
+        </div>
+      )}
+
+      {/* Workspace Body */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {viewMode === "tree" ? (
+          <div className="min-w-0 flex-1 overflow-y-auto">
+            <OrgMobileTree
+              byId={byId}
+              focusedBranchId={focusedBranchId}
+              fullTree={fullTree}
+              hasSearch={hasSearch}
+              matchIds={matchIds}
+              onFocusBranch={handleFocusBranch}
+              onSelect={setSelectedId}
+              selectedId={selectedId}
+              tree={activeTree}
+            />
           </div>
-
-          <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
-            <div className="grid grid-cols-2 gap-2.5">
-              <MiniMetric
-                direct={selectedUnit.assetCount}
-                icon={<Laptop size={13} />}
-                label="Assets"
-                total={selectedUnit.subtree.assetCount}
-              />
-              <MiniMetric
-                direct={selectedUnit.personCount}
-                icon={<Users size={13} />}
-                label="People"
-                total={selectedUnit.subtree.personCount}
-              />
-              <MiniMetric
-                direct={selectedUnit.activeDeviceCount}
-                icon={<ShieldCheck className="text-emerald-300" size={13} />}
-                label="Active Wazuh"
-                total={selectedUnit.subtree.activeDeviceCount}
-                valueClass="text-emerald-300"
-              />
-              <MiniMetric
-                direct={selectedUnit.offlineDeviceCount}
-                icon={<Server className="text-rose-300" size={13} />}
-                label="Offline"
-                total={selectedUnit.subtree.offlineDeviceCount}
-                valueClass={
-                  selectedUnit.subtree.offlineDeviceCount > 0
-                    ? "text-rose-300"
-                    : undefined
-                }
-              />
-            </div>
-
-            {selectedUnit.supportTeam && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                  Support team
-                </p>
-                <p className="mt-1 text-sm text-foreground">
-                  {selectedUnit.supportTeam}
-                </p>
-              </div>
-            )}
-
-            {selectedUnit.description && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                  Description
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  {selectedUnit.description}
-                </p>
-              </div>
-            )}
-
-            {selectedChildren.length > 0 && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                  Direct sub-units ({selectedChildren.length})
-                </p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {selectedChildren.map((child) => (
-                    <button
-                      className="cursor-pointer rounded-md border border-border bg-white/[0.04] px-2 py-1 text-xs font-medium text-foreground transition-colors hover:border-[#59cbe8]/45 hover:text-[#6ce0ff]"
-                      key={child.id}
-                      onClick={() => {
-                        if (collapsedIds.has(selectedUnit.id)) {
-                          handleToggleCollapse(selectedUnit.id);
-                        }
-                        focusNode(child.id);
-                      }}
-                      type="button"
-                    >
-                      {child.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <Link
-              className={cn(
-                buttonVariants({ variant: "outline", size: "sm" }),
-                "w-full justify-between",
-              )}
-              href={
-                selectedUnit.kind === "LOCATION"
-                  ? `/assets?locationId=${selectedUnit.id}`
-                  : `/assets?orgUnitId=${selectedUnit.id}`
-              }
+        ) : (
+          <div className="relative min-w-0 flex-1 overflow-hidden" ref={canvasWrapRef}>
+            <ReactFlow
+              className="pace-flow"
+              edges={edges}
+              edgeTypes={EDGE_TYPES}
+              maxZoom={1.75}
+              minZoom={0.2}
+              nodes={nodes}
+              nodesConnectable={false}
+              nodesDraggable={false}
+              nodeTypes={NODE_TYPES}
+              onInit={(instance) => {
+                const el = canvasWrapRef.current;
+                if (!el || el.clientWidth <= 0 || el.clientHeight <= 0 || layout.nodes.length === 0) return;
+                initialViewportAppliedRef.current = true;
+                const vp = computeReadableViewport(layout, el.clientWidth, el.clientHeight, orientation);
+                void instance.setViewport(vp, { duration: 0 });
+                setZoomPct(Math.round(vp.zoom * 100));
+              }}
+              onMove={(_event, viewport) => setZoomPct(Math.round(viewport.zoom * 100))}
+              onNodesChange={handleNodesChange}
+              onPaneClick={() => setSelectedId(null)}
+              panOnScroll
+              proOptions={{ hideAttribution: true }}
+              zoomOnPinch
+              zoomOnScroll
             >
-              <span>View unit assets</span>
-              <ExternalLink size={13} />
-            </Link>
-          </div>
+              <Background
+                color="var(--org-canvas-dot)"
+                gap={24}
+                size={1.25}
+                variant={BackgroundVariant.Dots}
+              />
+              {showMinimap && (
+                <MiniMap
+                  nodeColor={(node) => {
+                    const tier = (node.data as { tier?: string }).tier;
+                    if (tier === "ROOT") return "#0047af";
+                    if (tier === "DIVISION") return "#2885f1";
+                    return "#3b5877";
+                  }}
+                  pannable
+                  zoomable
+                />
+              )}
+            </ReactFlow>
 
-          {canEdit && (
-            <div className="flex flex-wrap gap-2 border-t border-border bg-[#0b1320] p-3">
-              <Button
-                className="flex-1"
-                onClick={() => onAddChild(selectedUnit.id)}
-                size="sm"
+            {/* Bottom-Left Zoom & View Controls */}
+            <div className="pointer-events-auto absolute bottom-3 left-3 z-20 flex items-center gap-0.5 rounded-lg border border-[var(--org-border-subtle)] bg-[#0c1522]/95 p-1 shadow-[0_8px_24px_rgba(0,0,0,0.42)] backdrop-blur-sm">
+              <button
+                aria-label="Zoom out"
+                className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                onClick={() => void reactFlow.zoomOut({ duration: 180 })}
+                title="Zoom out"
+                type="button"
+              >
+                <Minus size={14} />
+              </button>
+              <span
+                aria-label={`Zoom ${zoomPct}%`}
+                className="w-12 text-center font-display text-xs font-semibold tabular-nums text-foreground"
+              >
+                {zoomPct}%
+              </span>
+              <button
+                aria-label="Zoom in"
+                className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                onClick={() => void reactFlow.zoomIn({ duration: 180 })}
+                title="Zoom in"
                 type="button"
               >
                 <Plus size={14} />
-                Add child
-              </Button>
-              <Button
-                aria-label={`Edit ${selectedUnit.name}`}
-                onClick={() => onEdit(selectedUnit)}
-                size="sm"
+              </button>
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--org-border-subtle)]" />
+              <button
+                aria-label="Fit view"
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                onClick={handleFitView}
+                title="Fit full chart in view"
                 type="button"
-                variant="outline"
               >
-                <Pencil size={14} />
-              </Button>
-              <Button
-                aria-label={`Delete ${selectedUnit.name}`}
-                onClick={() => onDelete(selectedUnit)}
-                size="sm"
+                <Scan size={13} />
+                <span className="hidden sm:inline">Fit</span>
+              </button>
+              <button
+                aria-label="Reset view"
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                onClick={handleResetView}
+                title="Reset to readable zoom"
                 type="button"
-                variant="ghost"
               >
-                <Trash2 className="text-rose-300" size={14} />
-              </Button>
+                <RotateCcw size={13} />
+                <span className="hidden sm:inline">Reset</span>
+              </button>
+              <button
+                aria-label="Toggle minimap"
+                aria-pressed={showMinimap}
+                className={cn(
+                  "grid size-8 cursor-pointer place-items-center rounded-md transition-colors",
+                  showMinimap
+                    ? "bg-[#2885f1]/20 text-[#59cbe8]"
+                    : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground",
+                )}
+                onClick={() => setMinimapOverride((prev) => !(prev ?? prefersWideMinimap))}
+                title="Toggle minimap"
+                type="button"
+              >
+                <MapIcon size={13} />
+              </button>
             </div>
-          )}
-        </aside>
-      )}
-    </div>
-  );
-}
-
-function MiniMetric({
-  label,
-  icon,
-  direct,
-  total,
-  valueClass,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  direct: number;
-  total: number;
-  valueClass?: string;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-white/[0.03] p-2.5">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-        {icon}
-        <span>{label}</span>
-      </div>
-      <p
-        className={cn(
-          "mt-1 font-display text-xl font-semibold tabular-nums text-white",
-          valueClass,
+          </div>
         )}
-      >
-        {total}
-      </p>
-      {total !== direct && (
-        <p className="text-[10px] text-muted-foreground">{direct} direct</p>
+
+        {/* Contextual Detail Drawer (Desktop Right Panel) */}
+        {selectedUnit && isDesktop && viewMode === "chart" && (
+          <OrgDetailDrawer
+            canEdit={canEdit}
+            childrenUnits={selectedChildren}
+            isFocusedBranch={focusedBranchId === selectedUnit.id}
+            onAddChild={onAddChild}
+            onClose={() => setSelectedId(null)}
+            onDelete={onDelete}
+            onEdit={onEdit}
+            onFocusBranch={handleFocusBranch}
+            onSelectUnit={(id) => focusOnUnit(id)}
+            onViewMembers={onViewMembers}
+            parent={selectedParent}
+            pathUnits={selectedPathUnits}
+            tier={fullTierById.get(selectedUnit.id)}
+            unit={selectedUnit}
+            variant="desktop"
+          />
+        )}
+      </div>
+
+      {/* Contextual Detail Bottom Sheet (Mobile & Tablet) */}
+      {selectedUnit && (!isDesktop || viewMode === "tree") && (
+        <OrgDetailDrawer
+          canEdit={canEdit}
+          childrenUnits={selectedChildren}
+          isFocusedBranch={focusedBranchId === selectedUnit.id}
+          onAddChild={onAddChild}
+          onClose={() => setSelectedId(null)}
+          onDelete={onDelete}
+          onEdit={onEdit}
+          onFocusBranch={handleFocusBranch}
+          onSelectUnit={(id) => focusOnUnit(id)}
+          onViewMembers={onViewMembers}
+          parent={selectedParent}
+          pathUnits={selectedPathUnits}
+          tier={fullTierById.get(selectedUnit.id)}
+          unit={selectedUnit}
+          variant="sheet"
+        />
       )}
     </div>
   );
 }
 
-export function OrgChartCanvas(props: CanvasProps) {
+export function OrgChartCanvas(props: OrgChartCanvasProps) {
   return (
     <ReactFlowProvider>
-      <OrgChartInner {...props} />
+      <OrgChartWorkspaceInner {...props} />
     </ReactFlowProvider>
   );
 }
