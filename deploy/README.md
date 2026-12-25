@@ -2,13 +2,13 @@
 
 Docker Compose stack in `compose.prod.yaml`: PostgreSQL, app, three workers (`pdf-worker`, `soc-triage-worker`, `itam-sync-worker`), a one-shot `migrate` job and an optional Caddy HTTPS proxy.
 
-> **Known limitation:** the only object storage driver is the filesystem, and the app refuses it when `APP_ENV=production` (the default here). Drawing upload and preview therefore fail in production until a storage adapter is added. The rest of the application is not affected.
+> **Storage note:** single-host deployments store PDF drawings on the persistent `object_storage` Docker volume (`OBJECT_STORAGE_ALLOW_FILESYSTEM=true`, enabled by default in `compose.prod.yaml`). Multi-replica deployments require a shared/S3 object storage adapter instead.
 
 ## 1. Host prerequisites
 
 - Patched Linux server with Docker Engine and Compose v2.
 - Outbound HTTPS to `ghcr.io` (read-only token if the images are private).
-- A DNS name, plus ports 80 and 443 if Caddy is used. Port 3000 is bound to `127.0.0.1` only; do not publish it.
+- A DNS name, plus ports 80 and 443 if Caddy is used. Port 3000 binds to `APP_BIND_ADDRESS` (default `127.0.0.1`). If using an external reverse proxy (such as Nginx Proxy Manager on another host), set `APP_BIND_ADDRESS` to the host's private LAN IP, restrict port 3000 in the firewall to the proxy IP only, and disable proxy buffering for `/api/soc/alerts/stream` (SSE).
 
 ## 2. Configure
 

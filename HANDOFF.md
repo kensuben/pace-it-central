@@ -6,24 +6,23 @@
 ---
 
 ## 1. Current Repository & Pipeline State
-- **Repo path**: `C:\Users\nt.nhan\Documents\GitHub\pace-it-central` (standalone clone from `pace-digitaltwin`, `origin` removed).
+- **Repo path**: `C:\Users\nt.nhan\Documents\GitHub\pace-it-central` (standalone clone from `pace-digitaltwin`, `origin` set to `https://github.com/kensuben/pace-it-central.git`).
 - **Read-only legacy references (DO NOT modify)**:
   - `C:\Users\nt.nhan\Documents\GitHub\pace-digitaltwin`
   - `C:\Users\nt.nhan\Documents\GitHub\pace-soc`
-- **Active integration branch**: `feat/it-central-platform` (clean working tree).
-- **Base commits on `main`**:
-  - `7a50f76` — `chore: bootstrap pace-it-central with Claude Agent SDK orchestrator and 10 worker prompts`
-  - `26ebaf2` — `fix(orchestrator): use 'sonnet' alias by default and omit model when 'default'`
-- **Completed Phases**:
+- **Active branch**: `main` (all 5 orchestration phases merged via `36e468f`, live at `https://itcentral.pace.edu.vn`).
+- **Completed Orchestration Phases (10/10 workers merged)**:
   - **Phase 0 (`0-platform-foundation`)** — **MERGED** at `9b7b3f4` (`24 turns`, `$1.0447`).
-    - Passed full gate: `npm ci → npm run db:generate → npm run typecheck → npm run lint (--max-warnings=0) → npm test → npm run build`.
-    - Added `prisma/schema.prisma` (+487 lines), offline SQL migration (`562` lines), `prisma/seed.ts`, `src/lib/security.ts`, `src/lib/env.ts`, `src/server/crypto.ts`, `src/server/auth/{index,rbac,rateLimit,sessionCookie}.ts`, `src/proxy.ts`, `/login`, `/api/auth/{login,logout,me}`, 4-pillar `src/components/app-shell.tsx`, security headers in `next.config.ts`, and unit tests under `tests/unit/security/` & `tests/unit/auth/`.
-- **Resumable state**: `tools/claude-orchestrator/state.json` (gitignored) already records `0-platform-foundation` as `merged` and `phaseVerified[0] = true` (Run ID `2026-12-24T02-43-08-577Z`).
-- **Remaining Phases (9 workers)**:
-  - **Phase 1 (Parallel ×3)**: `1a-soc-wazuh-core`, `1b-vigil-ai-engine`, `1c-native-itam-backend`
-  - **Phase 2 (Parallel ×3)**: `2a-vigil-soc-ui`, `2b-device-soc-bridge`, `2c-native-itam-ui`
-  - **Phase 3 (Parallel ×2)**: `3a-glpi-jira-connectors`, `3b-admin-deploy-wazuh-infra`
-  - **Phase 4 (Sequential ×1)**: `4-e2e-security-release`
+  - **Phase 1 (Parallel ×3)** — **MERGED**: `1a-soc-wazuh-core` (`117ba73`, `$0.9292`), `1b-vigil-ai-engine` (`c82a68b`, `$0.8606`), `1c-native-itam-backend` (`074d95d`, `$0.6371`).
+  - **Phase 2 (Parallel ×3)** — **MERGED**: `2a-vigil-soc-ui` (`8b9b8a4`, `$1.3598`), `2b-device-soc-bridge` (`f1707b4`, `$0.6206`), `2c-native-itam-ui` (`9a319c9`, `$0.8376`).
+  - **Phase 3 (Parallel ×2)** — **MERGED**: `3a-glpi-jira-connectors` (`d4fcec6`, `$0.8080`), `3b-admin-deploy-wazuh-infra` (`92609a1`, `$1.0062`).
+  - **Phase 4 (Sequential ×1)** — **MERGED**: `4-e2e-security-release` (`aec6bb4`, `$0.7798`).
+  - **Orchestrator total**: `240 turns`, `$8.8836` (`phaseVerified[0..4] = true`).
+- **Completed Post-Release Milestones**:
+  - `7267d1a` — GHCR CI/CD hardening (`.gitattributes` LF rules, `deploy.sh` Postgres health wait, `:main` tag + `workflow_dispatch`, unit tests pushing coverage > 87%).
+  - `29116f6` — IT Assets CSV Import (`src/server/itam/assetImportService.ts`, `/api/assets/import`, dry-run preview modal, Vietnamese/export header aliases, unit tests).
+  - `4470ab6` — PACE 2025 Brand UI/UX Redesign (self-hosted Barlow / Noto Sans / JetBrains Mono, official PACE color system & geometric SVG logo, `AppShell` contextual sub-nav, split-screen `/login`, live executive KPI `/` overview, unified `/costs` and shared UI primitives).
+  - Production Deploy Hardening — `OBJECT_STORAGE_ALLOW_FILESYSTEM` opt-in for single-host Docker volumes in production and configurable `APP_BIND_ADDRESS` in `deploy/compose.prod.yaml`.
 
 ---
 

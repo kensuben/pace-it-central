@@ -75,6 +75,7 @@ services:
       DEMO_MODE: ${DEMO_MODE:-true}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-}
       OBJECT_STORAGE_DRIVER: filesystem
+      OBJECT_STORAGE_ALLOW_FILESYSTEM: ${OBJECT_STORAGE_ALLOW_FILESYSTEM:-true}
       OBJECT_STORAGE_ROOT: /var/lib/pace-digitaltwin/objects
       OBJECT_STORAGE_SIGNING_SECRET: ${OBJECT_STORAGE_SIGNING_SECRET:?OBJECT_STORAGE_SIGNING_SECRET is required}
     depends_on:
@@ -84,7 +85,7 @@ services:
       - backend
       - frontend
     ports:
-      - "127.0.0.1:${APP_PORT:-3000}:3000"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -103,6 +104,7 @@ services:
     environment:
       <<: *runtime-env
       OBJECT_STORAGE_DRIVER: filesystem
+      OBJECT_STORAGE_ALLOW_FILESYSTEM: ${OBJECT_STORAGE_ALLOW_FILESYSTEM:-true}
       OBJECT_STORAGE_ROOT: /var/lib/pace-digitaltwin/objects
     volumes:
       - object_storage:/var/lib/pace-digitaltwin/objects

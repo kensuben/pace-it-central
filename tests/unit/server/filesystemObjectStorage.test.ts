@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FilesystemObjectStorage } from "@/server/storage/filesystemObjectStorage";
 import {
@@ -165,5 +165,56 @@ describe("FilesystemObjectStorage", () => {
           rootDirectory: path.join(process.cwd(), "objects"),
         }),
     ).toThrow("outside the source tree");
+  });
+});
+
+describe("getObjectStorage", () => {
+  const originalEnv = {
+    APP_ENV: process.env.APP_ENV,
+    OBJECT_STORAGE_DRIVER: process.env.OBJECT_STORAGE_DRIVER,
+    OBJECT_STORAGE_ALLOW_FILESYSTEM: process.env.OBJECT_STORAGE_ALLOW_FILESYSTEM,
+    OBJECT_STORAGE_ROOT: process.env.OBJECT_STORAGE_ROOT,
+  };
+
+  afterEach(() => {
+    vi.resetModules();
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it("rejects filesystem storage in production unless explicitly enabled", async () => {
+    vi.resetModules();
+    process.env.APP_ENV = "production";
+    process.env.OBJECT_STORAGE_DRIVER = "filesystem";
+    delete process.env.OBJECT_STORAGE_ALLOW_FILESYSTEM;
+
+    const { getObjectStorage } = await import("@/server/storage");
+    expect(() => getObjectStorage()).toThrow(/OBJECT_STORAGE_ALLOW_FILESYSTEM/);
+  });
+
+  it("allows filesystem storage in production when OBJECT_STORAGE_ALLOW_FILESYSTEM=true", async () => {
+    vi.resetModules();
+    const rootDirectory = await mkdtemp(path.join(tmpdir(), "pace-storage-env-"));
+    temporaryDirectories.push(rootDirectory);
+    process.env.APP_ENV = "production";
+    process.env.OBJECT_STORAGE_DRIVER = "filesystem";
+    process.env.OBJECT_STORAGE_ALLOW_FILESYSTEM = "true";
+    process.env.OBJECT_STORAGE_ROOT = rootDirectory;
+
+    const [{ getObjectStorage }, { FilesystemObjectStorage: FreshStorage }] = await Promise.all([
+      import("@/server/storage"),
+      import("@/server/storage/filesystemObjectStorage"),
+    ]);
+    expect(getObjectStorage()).toBeInstanceOf(FreshStorage);
+  });
+
+  it("rejects unsupported object storage drivers", async () => {
+    vi.resetModules();
+    process.env.OBJECT_STORAGE_DRIVER = "s3";
+
+    const { getObjectStorage } = await import("@/server/storage");
+    expect(() => getObjectStorage()).toThrow(/Unsupported object storage driver: s3/);
   });
 });
