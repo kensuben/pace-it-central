@@ -1,12 +1,38 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildFilteredOrgTree,
   computeOrgChartLayout,
   findMatchingUnitIds,
   ORG_NODE_HEIGHT,
   ORG_NODE_WIDTH,
 } from "@/components/itam/org-layout";
-import type { OrgTreeNode } from "@/components/itam/types";
+import type { OrgTreeNode, OrgUnit } from "@/components/itam/types";
+
+function makeUnit(
+  id: string,
+  name: string,
+  kind: OrgUnit["kind"],
+  parentId: string | null = null,
+  extras: Partial<OrgUnit> = {},
+): OrgUnit {
+  return {
+    id,
+    code: id.toUpperCase(),
+    name,
+    kind,
+    parentId,
+    supportTeam: null,
+    description: null,
+    externalSource: "NATIVE",
+    assetCount: 0,
+    personCount: 0,
+    activeDeviceCount: 0,
+    offlineDeviceCount: 0,
+    subtree: { assetCount: 0, personCount: 0, activeDeviceCount: 0, offlineDeviceCount: 0 },
+    ...extras,
+  };
+}
 
 function makeNode(
   id: string,
@@ -16,21 +42,8 @@ function makeNode(
   extras: Partial<OrgTreeNode> = {},
 ): OrgTreeNode {
   return {
-    id,
-    code: id.toUpperCase(),
-    name,
-    kind,
-    parentId: null,
-    supportTeam: null,
-    description: null,
-    externalSource: "NATIVE",
-    assetCount: 0,
-    personCount: 0,
-    activeDeviceCount: 0,
-    offlineDeviceCount: 0,
-    subtree: { assetCount: 0, personCount: 0, activeDeviceCount: 0, offlineDeviceCount: 0 },
+    ...makeUnit(id, name, kind, null, extras),
     children,
-    ...extras,
   };
 }
 
@@ -65,6 +78,44 @@ const sampleTree: OrgTreeNode[] = [
   ]),
 ];
 
+describe("buildFilteredOrgTree", () => {
+  it("keeps ORGANIZATION + DEPARTMENT and re-parents across hidden LOCATION nodes", () => {
+    const units: OrgUnit[] = [
+      makeUnit("pace", "PACE", "ORGANIZATION", null),
+      makeUnit("pace181", "PACE 181", "LOCATION", "pace"),
+      makeUnit("181-b2", "181-B2", "LOCATION", "pace181"),
+      makeUnit("bod", "BOD", "DEPARTMENT", "pace181"),
+      makeUnit("ops", "Vận hành", "DEPARTMENT", "bod"),
+      makeUnit("it", "IT", "DEPARTMENT", "ops"),
+    ];
+
+    const deptTree = buildFilteredOrgTree(units, "DEPARTMENT");
+    expect(deptTree).toHaveLength(1);
+    expect(deptTree[0].id).toBe("pace");
+    expect(deptTree[0].children.map((c) => c.id)).toEqual(["bod"]);
+    expect(deptTree[0].children[0].children.map((c) => c.id)).toEqual(["ops"]);
+  });
+
+  it("keeps ORGANIZATION + LOCATION with natural numeric sorting", () => {
+    const units: OrgUnit[] = [
+      makeUnit("pace", "PACE", "ORGANIZATION", null),
+      makeUnit("pace181", "PACE 181", "LOCATION", "pace"),
+      makeUnit("l10", "181-L10", "LOCATION", "pace181"),
+      makeUnit("l2", "181-L2", "LOCATION", "pace181"),
+      makeUnit("l1", "181-L1", "LOCATION", "pace181"),
+      makeUnit("bod", "BOD", "DEPARTMENT", "pace181"),
+    ];
+
+    const locTree = buildFilteredOrgTree(units, "LOCATION");
+    expect(locTree[0].children.map((c) => c.id)).toEqual(["pace181"]);
+    expect(locTree[0].children[0].children.map((c) => c.name)).toEqual([
+      "181-L1",
+      "181-L2",
+      "181-L10",
+    ]);
+  });
+});
+
 describe("computeOrgChartLayout", () => {
   it.each(["TB", "LR"] as const)("produces non-overlapping layout in %s orientation", (orientation) => {
     const layout = computeOrgChartLayout(sampleTree, {
@@ -74,6 +125,53 @@ describe("computeOrgChartLayout", () => {
     expect(layout.nodes).toHaveLength(10);
     expect(layout.edges).toHaveLength(8);
 
+    for (let i = 0; i < layout.nodes.length; i += 1) {
+      for (let j = i + 1; j < layout.nodes.length; j += 1) {
+        expect(rectsOverlap(layout.nodes[i], layout.nodes[j])).toBe(false);
+      }
+    }
+  });
+
+  it("packs 12 floor locations into a compact readable 3-column grid", () => {
+    const floors = Array.from({ length: 12 }, (_, idx) =>
+      makeNode(`f${idx}`, `181-L${idx + 1}`, "LOCATION"),
+    );
+    const tree = [makeNode("pace", "PACE", "ORGANIZATION", [makeNode("p181", "PACE 181", "LOCATION", floors)])];
+    const layout = computeOrgChartLayout(tree, {
+      orientation: "TB",
+      collapsedIds: new Set(),
+    });
+    expect(layout.nodes).toHaveLength(14);
+    for (let i = 0; i < layout.nodes.length; i += 1) {
+      for (let j = i + 1; j < layout.nodes.length; j += 1) {
+        expect(rectsOverlap(layout.nodes[i], layout.nodes[j])).toBe(false);
+      }
+    }
+    const minX = Math.min(...layout.nodes.map((n) => n.x));
+    const maxX = Math.max(...layout.nodes.map((n) => n.x + ORG_NODE_WIDTH));
+    expect(maxX - minX).toBeLessThan(1000);
+  });
+
+  it("packs mixed branch + leaf children without overlaps", () => {
+    const tree = [
+      makeNode("ops", "Vận hành", "DEPARTMENT", [
+        makeNode("digitech", "DigiTech", "DEPARTMENT", [
+          makeNode("data", "DATA", "DEPARTMENT"),
+          makeNode("dev", "DEV", "DEPARTMENT"),
+          makeNode("it", "IT", "DEPARTMENT"),
+        ]),
+        makeNode("csc", "CSC", "DEPARTMENT"),
+        makeNode("fin", "FIN", "DEPARTMENT"),
+        makeNode("hr", "HR", "DEPARTMENT"),
+        makeNode("marcom", "MarCom", "DEPARTMENT"),
+        makeNode("rnd", "R&D", "DEPARTMENT"),
+      ]),
+    ];
+    const layout = computeOrgChartLayout(tree, {
+      orientation: "TB",
+      collapsedIds: new Set(),
+    });
+    expect(layout.nodes).toHaveLength(10);
     for (let i = 0; i < layout.nodes.length; i += 1) {
       for (let j = i + 1; j < layout.nodes.length; j += 1) {
         expect(rectsOverlap(layout.nodes[i], layout.nodes[j])).toBe(false);

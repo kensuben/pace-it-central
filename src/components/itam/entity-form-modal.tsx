@@ -2,18 +2,18 @@
 
 import { useResource } from "./api";
 import { humanize, ORG_KINDS, toPayload } from "./format";
-import type { OrgData, OrgUnit, Person } from "./types";
+import type { OrgData, OrgKind, OrgUnit, Person } from "./types";
 import { ErrorNotice, Field, FormModal, inputClass, Select, textareaClass, useFields } from "./ui";
 
 type Props = { onClose: () => void; onSaved: () => void } & (
-  | { type: "unit"; record?: OrgUnit; defaultParentId?: string }
+  | { type: "unit"; record?: OrgUnit; defaultParentId?: string; defaultKind?: OrgKind }
   | { type: "person"; record?: Person }
 );
 
 /** Create/edit form for an organization unit or a person. */
 export function EntityFormModal(props: Props) {
   return props.type === "unit"
-    ? <UnitForm defaultParentId={props.defaultParentId} onClose={props.onClose} onSaved={props.onSaved} unit={props.record} />
+    ? <UnitForm defaultKind={props.defaultKind} defaultParentId={props.defaultParentId} onClose={props.onClose} onSaved={props.onSaved} unit={props.record} />
     : <PersonForm onClose={props.onClose} onSaved={props.onSaved} person={props.record} />;
 }
 
@@ -27,12 +27,12 @@ function descendants(units: OrgUnit[], rootId: string): Set<string> {
   return found;
 }
 
-function UnitForm({ unit, defaultParentId, onClose, onSaved }: { unit?: OrgUnit; defaultParentId?: string; onClose: () => void; onSaved: () => void }) {
+function UnitForm({ unit, defaultParentId, defaultKind, onClose, onSaved }: { unit?: OrgUnit; defaultParentId?: string; defaultKind?: OrgKind; onClose: () => void; onSaved: () => void }) {
   const org = useResource<OrgData>("/api/organization");
   const { values, bind } = useFields(() => ({
     code: unit?.code ?? "",
     name: unit?.name ?? "",
-    kind: unit?.kind ?? "DEPARTMENT",
+    kind: unit?.kind ?? defaultKind ?? "DEPARTMENT",
     parentId: unit?.parentId ?? defaultParentId ?? "",
     supportTeam: unit?.supportTeam ?? "",
     description: unit?.description ?? "",

@@ -2,7 +2,6 @@
 
 import {
   Building2,
-  GitFork,
   Layers,
   ListTree,
   MapPin,
@@ -18,8 +17,9 @@ import { confirmDelete } from "@/components/itam/delete";
 import { EntityFormModal } from "@/components/itam/entity-form-modal";
 import { buildQuery, canEditItam, flattenTree, humanize } from "@/components/itam/format";
 import { OrgChartCanvas } from "@/components/itam/org-chart-canvas";
+import { buildFilteredOrgTree } from "@/components/itam/org-layout";
 import { Badge } from "@/components/itam/status-badges";
-import type { OrgData, OrgUnit, Person } from "@/components/itam/types";
+import type { OrgData, OrgKind, OrgUnit, Person } from "@/components/itam/types";
 import {
   DataTable,
   EmptyState,
@@ -36,9 +36,10 @@ import {
 import { Button } from "@/components/ui/button";
 
 const PAGE_SIZE = 50;
-type OrgTab = "chart" | "table" | "people";
+type OrgTab = "departments" | "locations" | "table" | "people";
+type TableKindFilter = "ALL" | "DEPARTMENT" | "LOCATION";
 type Editing =
-  | { type: "unit"; record?: OrgUnit; defaultParentId?: string }
+  | { type: "unit"; record?: OrgUnit; defaultParentId?: string; defaultKind?: OrgKind }
   | { type: "person"; record?: Person }
   | null;
 
@@ -51,9 +52,10 @@ function initials(name: string): string {
 
 export default function OrganizationPage() {
   const user = useUser();
-  const [tab, setTab] = useState<OrgTab>("chart");
+  const [tab, setTab] = useState<OrgTab>("departments");
   const [editing, setEditing] = useState<Editing>(null);
   const [unitSearch, setUnitSearch] = useState("");
+  const [tableKind, setTableKind] = useState<TableKindFilter>("ALL");
   const [filters, setFilters] = useState({ search: "", departmentId: "", locationId: "" });
   const [page, setPage] = useState(1);
 
@@ -71,8 +73,23 @@ export default function OrganizationPage() {
     org.data ? units.filter((unit) => unit.kind === kind).length : undefined;
   const peopleTotal = allPeople.data ? Number(allPeople.meta.total ?? 0) : undefined;
 
+  const departmentTree = useMemo(
+    () => buildFilteredOrgTree(units, "DEPARTMENT"),
+    [units],
+  );
+  const locationTree = useMemo(
+    () => buildFilteredOrgTree(units, "LOCATION"),
+    [units],
+  );
+
   const filteredTableRows = useMemo(() => {
-    const flat = org.data ? flattenTree(org.data.tree) : [];
+    const sourceTree =
+      tableKind === "DEPARTMENT"
+        ? departmentTree
+        : tableKind === "LOCATION"
+          ? locationTree
+          : org.data?.tree ?? [];
+    const flat = flattenTree(sourceTree);
     const needle = unitSearch.trim().toLowerCase();
     if (!needle) return flat;
     return flat.filter(
@@ -81,7 +98,7 @@ export default function OrganizationPage() {
         node.code.toLowerCase().includes(needle) ||
         (node.supportTeam?.toLowerCase().includes(needle) ?? false),
     );
-  }, [org.data, unitSearch]);
+  }, [org.data, tableKind, departmentTree, locationTree, unitSearch]);
 
   const reload = () => {
     org.reload();
@@ -96,7 +113,27 @@ export default function OrganizationPage() {
     units
       .filter((unit) => unit.kind === kind)
       .map((unit) => ({ value: unit.id, label: unit.name }));
-  const add = () => setEditing({ type: tab === "people" ? "person" : "unit" });
+
+  const addLabel =
+    tab === "people"
+      ? "Add person"
+      : tab === "departments"
+        ? "Add department"
+        : tab === "locations"
+          ? "Add location"
+          : "Add unit";
+
+  const add = () => {
+    if (tab === "people") {
+      setEditing({ type: "person" });
+    } else if (tab === "locations") {
+      setEditing({ type: "unit", defaultKind: "LOCATION" });
+    } else if (tab === "departments") {
+      setEditing({ type: "unit", defaultKind: "DEPARTMENT" });
+    } else {
+      setEditing({ type: "unit" });
+    }
+  };
 
   async function remove(url: string, label: string) {
     if (await confirmDelete(url, label)) reload();
@@ -104,10 +141,16 @@ export default function OrganizationPage() {
 
   const tabs = [
     {
-      id: "chart" as const,
-      label: "Org Chart",
-      icon: <GitFork size={15} />,
-      count: org.data ? units.length : undefined,
+      id: "departments" as const,
+      label: "Departments",
+      icon: <Layers size={15} />,
+      count: count("DEPARTMENT"),
+    },
+    {
+      id: "locations" as const,
+      label: "Locations",
+      icon: <MapPin size={15} />,
+      count: count("LOCATION"),
     },
     {
       id: "table" as const,
@@ -151,18 +194,58 @@ export default function OrganizationPage() {
       </div>
     );
 
+  const renderChart = (mode: "DEPARTMENT" | "LOCATION", tree: typeof departmentTree) => {
+    if (org.error) return <ErrorNotice error={org.error} onRetry={org.reload} />;
+    if (!org.data) return <Skeleton rows={6} />;
+    if (tree.length === 0) {
+      return (
+        <EmptyState
+          description={
+            mode === "LOCATION"
+              ? "Add campus or floor locations to organize physical assets."
+              : "Add departments to organize teams, ownership and support units."
+          }
+          title={mode === "LOCATION" ? "No locations yet" : "No departments yet"}
+        >
+          {canEdit && (
+            <Button onClick={add} type="button">
+              <Plus size={16} />
+              {mode === "LOCATION" ? "Add location" : "Add department"}
+            </Button>
+          )}
+        </EmptyState>
+      );
+    }
+    return (
+      <OrgChartCanvas
+        canEdit={canEdit}
+        chartMode={mode}
+        key={mode}
+        onAddChild={(parentId) =>
+          setEditing({ type: "unit", defaultParentId: parentId, defaultKind: mode })
+        }
+        onDelete={(unit) =>
+          void remove(`/api/organization/${unit.id}`, `unit ${unit.name}`)
+        }
+        onEdit={(unit) => setEditing({ type: "unit", record: unit })}
+        tree={tree}
+        units={units}
+      />
+    );
+  };
+
   return (
     <AppShell>
       <div className="space-y-6">
         <PageHeader
-          description="Interactive organization chart, locations, departments and the people in them."
+          description="Separate interactive charts for departments and locations, plus the full unit table and people directory."
           eyebrow="IT Assets & CMDB"
           title="Organization"
         >
           {canEdit && (
             <Button onClick={add} type="button">
               <Plus size={16} />
-              {tab === "people" ? "Add person" : "Add unit"}
+              {addLabel}
             </Button>
           )}
         </PageHeader>
@@ -200,53 +283,51 @@ export default function OrganizationPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Tabs active={tab} onChange={setTab} tabs={tabs} />
           {tab === "table" && (
-            <div className="relative w-full sm:w-72">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-                size={15}
-              />
-              <input
-                aria-label="Filter units"
-                className={`${inputClass} pl-9`}
-                onChange={(event) => setUnitSearch(event.target.value)}
-                placeholder="Filter unit, code, team…"
-                type="search"
-                value={unitSearch}
-              />
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="inline-flex rounded-lg border border-border bg-[#0c1522]/85 p-0.5 text-xs">
+                {(
+                  [
+                    ["ALL", "All"],
+                    ["DEPARTMENT", "Departments"],
+                    ["LOCATION", "Locations"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    className={`cursor-pointer rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+                      tableKind === value
+                        ? "bg-[#2885f1] text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    key={value}
+                    onClick={() => setTableKind(value)}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  size={15}
+                />
+                <input
+                  aria-label="Filter units"
+                  className={`${inputClass} pl-9`}
+                  onChange={(event) => setUnitSearch(event.target.value)}
+                  placeholder="Filter unit, code, team…"
+                  type="search"
+                  value={unitSearch}
+                />
+              </div>
             </div>
           )}
         </div>
 
-        {tab === "chart" ? (
-          org.error ? (
-            <ErrorNotice error={org.error} onRetry={org.reload} />
-          ) : !org.data ? (
-            <Skeleton rows={6} />
-          ) : units.length === 0 ? (
-            <EmptyState
-              description="Units group people and assets by organization, location and department."
-              title="No organization units yet"
-            >
-              {canEdit && (
-                <Button onClick={add} type="button">
-                  Create your first organization
-                </Button>
-              )}
-            </EmptyState>
-          ) : (
-            <OrgChartCanvas
-              canEdit={canEdit}
-              onAddChild={(parentId) =>
-                setEditing({ type: "unit", defaultParentId: parentId })
-              }
-              onDelete={(unit) =>
-                void remove(`/api/organization/${unit.id}`, `unit ${unit.name}`)
-              }
-              onEdit={(unit) => setEditing({ type: "unit", record: unit })}
-              tree={org.data.tree}
-              units={units}
-            />
-          )
+        {tab === "departments" ? (
+          renderChart("DEPARTMENT", departmentTree)
+        ) : tab === "locations" ? (
+          renderChart("LOCATION", locationTree)
         ) : tab === "table" ? (
           org.error ? (
             <ErrorNotice error={org.error} onRetry={org.reload} />
@@ -356,7 +437,12 @@ export default function OrganizationPage() {
                       () => setEditing({ type: "unit", record: node }),
                       `/api/organization/${node.id}`,
                       `unit ${node.name}`,
-                      () => setEditing({ type: "unit", defaultParentId: node.id }),
+                      () =>
+                        setEditing({
+                          type: "unit",
+                          defaultParentId: node.id,
+                          defaultKind: node.kind === "LOCATION" ? "LOCATION" : "DEPARTMENT",
+                        }),
                     )}
                   </td>
                 </tr>

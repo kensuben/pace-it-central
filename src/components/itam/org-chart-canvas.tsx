@@ -47,6 +47,7 @@ import {
   findMatchingUnitIds,
   ORG_NODE_HEIGHT,
   ORG_NODE_WIDTH,
+  type OrgChartFilter,
   type OrgOrientation,
 } from "./org-layout";
 import { Badge, type Tone } from "./status-badges";
@@ -169,20 +170,20 @@ function OrgUnitCardNode({ data }: NodeProps<OrgFlowNode>) {
         className={cn("h-[3px] w-full rounded-t-[11px] bg-gradient-to-r", style.topBar)}
       />
 
-      <div className="flex flex-1 flex-col justify-between px-3.5 pb-3 pt-2.5">
+      <div className="flex flex-1 flex-col justify-between px-3 pb-2.5 pt-2">
         {/* Header row */}
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2">
           <span
             className={cn(
-              "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border",
+              "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
               style.iconBox,
             )}
           >
-            <Icon size={15} />
+            <Icon size={14} />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-1.5">
-              <p className="truncate font-display text-[15px] font-semibold leading-tight text-white">
+            <div className="flex items-start justify-between gap-1">
+              <p className="truncate font-display text-[14px] font-semibold leading-tight text-white">
                 {unit.name}
               </p>
               {canEdit && (
@@ -282,6 +283,7 @@ function OrgUnitCardNode({ data }: NodeProps<OrgFlowNode>) {
 const NODE_TYPES = { orgUnit: OrgUnitCardNode };
 
 interface CanvasProps {
+  chartMode: OrgChartFilter;
   units: OrgUnit[];
   tree: OrgTreeNode[];
   canEdit: boolean;
@@ -291,6 +293,7 @@ interface CanvasProps {
 }
 
 function OrgChartInner({
+  chartMode,
   units,
   tree,
   canEdit,
@@ -303,26 +306,30 @@ function OrgChartInner({
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [showMinimap, setShowMinimap] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(false);
 
+  const visibleUnits = useMemo(
+    () => units.filter((u) => u.kind === "ORGANIZATION" || u.kind === chartMode),
+    [units, chartMode],
+  );
   const byId = useMemo(
     () => new Map(units.map((unit) => [unit.id, unit])),
     [units],
   );
   const childrenByParent = useMemo(() => {
     const map = new Map<string, OrgUnit[]>();
-    for (const unit of units) {
+    for (const unit of visibleUnits) {
       if (!unit.parentId) continue;
       const list = map.get(unit.parentId);
       if (list) list.push(unit);
       else map.set(unit.parentId, [unit]);
     }
     return map;
-  }, [units]);
+  }, [visibleUnits]);
 
   const matchIds = useMemo(
-    () => findMatchingUnitIds(units, search),
-    [units, search],
+    () => findMatchingUnitIds(visibleUnits, search),
+    [visibleUnits, search],
   );
   const hasSearch = search.trim().length > 0;
 
@@ -571,9 +578,9 @@ function OrgChartInner({
         className="pace-flow"
         edges={edges}
         fitView
-        fitViewOptions={{ padding: 0.18, maxZoom: 1.05 }}
+        fitViewOptions={{ padding: 0.14, minZoom: 0.52, maxZoom: 1.05 }}
         maxZoom={1.75}
-        minZoom={0.22}
+        minZoom={0.28}
         nodes={nodes}
         nodesConnectable={false}
         nodesDraggable={false}
@@ -606,14 +613,17 @@ function OrgChartInner({
           <span className="size-2 rounded-full bg-[#2885f1]" />
           Organization
         </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-[#59cbe8]" />
-          Location
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-[#3b5877]" />
-          Department
-        </span>
+        {chartMode === "LOCATION" ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-[#59cbe8]" />
+            Location
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-[#3b5877]" />
+            Department
+          </span>
+        )}
       </div>
 
       {/* Slide-over detail inspector */}
