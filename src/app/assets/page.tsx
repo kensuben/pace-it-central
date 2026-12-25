@@ -1,12 +1,13 @@
 "use client";
 
-import { Download, FileSignature, Plug, Plus } from "lucide-react";
+import { Download, FileSignature, Plug, Plus, Upload } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { useResource, useUser } from "@/components/itam/api";
 import { AssetFormModal } from "@/components/itam/asset-form-modal";
+import { AssetImportModal } from "@/components/itam/asset-import-modal";
 import { ASSET_CATEGORIES, ASSET_STATUSES, buildQuery, canEditItam, humanize, ITAM_SOURCES } from "@/components/itam/format";
 import { AssetStatusBadge, Badge, ExpiryBadge, SourceBadge, WazuhBadge } from "@/components/itam/status-badges";
 import type { Asset, AssetSummary, OrgData } from "@/components/itam/types";
@@ -21,6 +22,7 @@ export default function AssetsPage() {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const assets = useResource<Asset[]>(`/api/assets${buildQuery({ ...filters, page, pageSize: PAGE_SIZE })}`);
   const org = useResource<OrgData>("/api/organization");
   const summary = assets.meta.summary as AssetSummary | undefined;
@@ -37,6 +39,7 @@ export default function AssetsPage() {
       <div className="space-y-6">
         <PageHeader description="Hardware inventory, ownership, warranty and Digital Twin links." title="IT Assets">
           {canEdit && <Button onClick={() => setAdding(true)} type="button"><Plus size={16} />Add Asset</Button>}
+          {canEdit && <Button onClick={() => setImporting(true)} type="button" variant="outline"><Upload size={16} />Import CSV</Button>}
           <a className={buttonVariants({ variant: "outline" })} download href={`/api/assets${buildQuery({ ...filters, format: "csv" })}`}><Download size={16} />Export CSV</a>
           <Link className={buttonVariants({ variant: "outline" })} href="/assets/contracts"><FileSignature size={16} />Contracts &amp; Licenses</Link>
           {user?.role === "ADMIN" && <Link className={buttonVariants({ variant: "outline" })} href="/admin/integrations"><Plug size={16} />Sync GLPI / Jira</Link>}
@@ -70,6 +73,7 @@ export default function AssetsPage() {
             ) : (
               <EmptyState description="Add assets by hand, or configure a GLPI / Jira connector to sync them." title="No assets yet">
                 {canEdit && <Button onClick={() => setAdding(true)} type="button">Add your first asset</Button>}
+                {canEdit && <Button onClick={() => setImporting(true)} type="button" variant="outline"><Upload size={16} />Import CSV</Button>}
                 {user?.role === "ADMIN" && <Link className={buttonVariants({ variant: "outline" })} href="/admin/integrations">Configure GLPI / Jira connector</Link>}
               </EmptyState>
             )
@@ -99,6 +103,7 @@ export default function AssetsPage() {
           )}
       </div>
       {adding && <AssetFormModal onClose={() => setAdding(false)} onSaved={assets.reload} />}
+      {importing && <AssetImportModal onClose={() => setImporting(false)} onImported={assets.reload} />}
     </AppShell>
   );
 }

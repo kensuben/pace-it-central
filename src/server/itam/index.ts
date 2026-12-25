@@ -1,3 +1,4 @@
+export * from "./assetImportService";
 export * from "./assetService";
 export * from "./contractService";
 export * from "./organizationService";
