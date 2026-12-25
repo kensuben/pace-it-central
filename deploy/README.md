@@ -62,7 +62,35 @@ docker compose --env-file .env -f compose.prod.yaml ps
 docker compose --env-file .env -f compose.prod.yaml logs --tail 50 soc-triage-worker itam-sync-worker
 ```
 
-## 6. Wazuh rules and collector
+## 6. Wazuh Manager + Indexer
+
+### Option A — Bundled single-host Docker stack (`compose.wazuh.yaml`)
+
+If you do not have an existing Wazuh deployment, run the bundled **Wazuh 4.12.0 Manager + Indexer** stack on the same Docker host (separate Compose project `pace-wazuh` sharing `pace-digitaltwin_backend`, so app upgrades never restart Wazuh). Recommended minimum free RAM: 4–6 GB.
+
+1. Set these values in `deploy/.env` (passwords must be 8–64 chars with upper, lower, digit, and symbol):
+
+   ```env
+   WAZUH_API_URL=https://wazuh.manager:55000
+   WAZUH_API_USER=wazuh-wui
+   WAZUH_API_PASSWORD=<strong-password>
+   WAZUH_INDEXER_URL=https://wazuh.indexer:9200
+   WAZUH_INDEXER_USER=admin
+   WAZUH_INDEXER_PASSWORD=<strong-password>
+   WAZUH_MANAGER_HOST=<vps-ip-or-dns>
+   WAZUH_TLS_VERIFY=true
+   NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem
+   ```
+
+2. Run the bootstrap script (sets `vm.max_map_count=262144`, generates TLS certificates + bcrypt password hashes, copies `root-ca.pem` to `deploy/certs/internal-ca.pem`, mounts custom decoders/rules from `deploy/wazuh/`, validates rules with `wazuh-analysisd -t`, and recreates `app` + `soc-triage-worker`):
+
+   ```bash
+   bash scripts/deploy-wazuh.sh /absolute/path/to/deploy
+   ```
+
+   Ports `55000` (API) and `9200` (Indexer) bind to `127.0.0.1` only; `1514/tcp` and `1515/tcp` accept Wazuh agent connections. Re-run with `--rotate-passwords` after updating `WAZUH_INDEXER_PASSWORD` (and re-initialize the OpenSearch security index if needed).
+
+### Option B — External Wazuh server
 
 Follow [`infra/wazuh/README.md`](../infra/wazuh/README.md): install the decoder and rules on the manager, validate with `wazuh-analysisd -t`, restart, then install `metrics-collector.sh` on each Ubuntu agent. Without them, rule-based metrics are simply absent.
 

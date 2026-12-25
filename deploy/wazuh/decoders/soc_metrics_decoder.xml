@@ -1,0 +1,10 @@
+<!--
+  SOC metrics decoder. Copy to /var/ossec/etc/decoders/ on the Wazuh Manager.
+  Fields are exposed as soc_metrics.hostname, soc_metrics.cpu, soc_metrics.memory, soc_metrics.storage.
+  The SOC_METRICS marker keeps the built-in "json" decoder, which claims any line
+  starting with "{" and loads first, from taking these events.
+-->
+<decoder name="soc-metrics-json">
+  <prematch>^SOC_METRICS </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>

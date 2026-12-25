@@ -1,0 +1,3 @@
+# Generated Wazuh TLS certificates and private keys — never commit.
+*
+!.gitignore
