@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -15,6 +16,7 @@ export async function PATCH(
   context: { params: Promise<{ subnetId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { subnetId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(
@@ -33,6 +35,7 @@ export async function DELETE(
   context: { params: Promise<{ subnetId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { subnetId } = await context.params;
     await deleteSubnet(scenarioId(request), subnetId);
     return apiSuccess({ deleted: true });

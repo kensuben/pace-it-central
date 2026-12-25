@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { deleteLag, updateLag } from "@/server/services/networkConfigService";
@@ -13,6 +14,7 @@ export async function PATCH(
   context: { params: Promise<{ lagId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { lagId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(
@@ -31,6 +33,7 @@ export async function DELETE(
   context: { params: Promise<{ lagId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { lagId } = await context.params;
     await deleteLag(scenarioId(request), lagId);
     return apiSuccess({ deleted: true });

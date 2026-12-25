@@ -1,3 +1,4 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -15,6 +16,7 @@ export async function PATCH(
   context: { params: Promise<{ placementId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { placementId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(
@@ -35,6 +37,7 @@ export async function DELETE(
   context: { params: Promise<{ placementId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { placementId } = await context.params;
     await deletePlacement(scenarioId(request), placementId);
     return apiSuccess({ deleted: true });

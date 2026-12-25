@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -39,6 +40,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://pace:pace_test_password@localhost:5432/pace_digital_twin_test?schema=public
       DEMO_MODE: "true"
+      JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-chars
+      ENCRYPTION_KEY: ci-only-encryption-key-at-least-thirty-two-chars
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -90,6 +93,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,format=long,prefix=sha-
+            type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
@@ -101,6 +105,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,format=long,prefix=sha-,suffix=-migrator
+            type=ref,event=branch,suffix=-migrator
             type=semver,pattern={{version}},suffix=-migrator
             type=semver,pattern={{major}}.{{minor}},suffix=-migrator
             type=semver,pattern={{major}},suffix=-migrator
@@ -112,6 +117,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,format=long,prefix=sha-,suffix=-pdf-worker
+            type=ref,event=branch,suffix=-pdf-worker
             type=semver,pattern={{version}},suffix=-pdf-worker
             type=semver,pattern={{major}}.{{minor}},suffix=-pdf-worker
             type=semver,pattern={{major}},suffix=-pdf-worker

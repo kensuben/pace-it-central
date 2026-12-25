@@ -1,3 +1,4 @@
+import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiCreated, apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -9,6 +10,7 @@ export async function GET(
   context: { params: Promise<{ floorId: string }> },
 ) {
   try {
+    await requireAuth(request);
     const { floorId } = await context.params;
     const scenarioId =
       new URL(request.url).searchParams.get("scenarioId") ?? "";
@@ -22,6 +24,7 @@ export async function POST(
   context: { params: Promise<{ floorId: string }> },
 ) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { floorId } = await context.params;
     const body = await request.json().catch(() => {
       throw new AppError(

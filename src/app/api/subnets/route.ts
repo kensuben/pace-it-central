@@ -1,8 +1,10 @@
+import { requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiCreated, apiError } from "@/server/http/apiResponse";
 import { createSubnet } from "@/server/services/networkConfigService";
 export async function POST(request: Request) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const body = await request.json().catch(() => {
       throw new AppError(
         "INVALID_JSON",

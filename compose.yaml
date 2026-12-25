@@ -1,5 +1,27 @@
 name: pace-digitaltwin-local
 
+# Optional settings come from the shell or a local .env file. Empty means "not configured".
+x-runtime-env: &runtime-env
+  DATABASE_URL: postgresql://pace:pace_dev_password@postgres:5432/pace_digital_twin?schema=public
+  APP_ENV: local
+  JWT_SECRET: ${JWT_SECRET:-}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+  WAZUH_API_URL: ${WAZUH_API_URL:-}
+  WAZUH_API_USER: ${WAZUH_API_USER:-}
+  WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-}
+  WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-}
+  WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:-}
+  WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-}
+  WAZUH_MANAGER_HOST: ${WAZUH_MANAGER_HOST:-}
+  WAZUH_TLS_VERIFY: ${WAZUH_TLS_VERIFY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  GEOIP_DISABLED: ${GEOIP_DISABLED:-}
+  # Path inside the container, e.g. /certs/wazuh-ca.pem (files go in deploy/certs).
+  NODE_EXTRA_CA_CERTS: ${NODE_EXTRA_CA_CERTS:-}
+
 services:
   postgres:
     image: postgres:17-bookworm
@@ -22,8 +44,7 @@ services:
       context: .
       target: runner
     environment:
-      DATABASE_URL: postgresql://pace:pace_dev_password@postgres:5432/pace_digital_twin?schema=public
-      APP_ENV: local
+      <<: *runtime-env
       DEMO_MODE: "true"
       APP_BASE_URL: http://127.0.0.1:3000
       OBJECT_STORAGE_DRIVER: filesystem
@@ -34,16 +55,18 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:3000:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - object_storage:/var/lib/pace-digitaltwin/objects
+      - ./deploy/certs:/certs:ro
 
   pdf-worker:
     build:
       context: .
       target: pdf-worker
     environment:
-      DATABASE_URL: postgresql://pace:pace_dev_password@postgres:5432/pace_digital_twin?schema=public
-      APP_ENV: local
+      <<: *runtime-env
       OBJECT_STORAGE_DRIVER: filesystem
       OBJECT_STORAGE_ROOT: /var/lib/pace-digitaltwin/objects
     depends_on:
@@ -51,6 +74,32 @@ services:
         condition: service_healthy
     volumes:
       - object_storage:/var/lib/pace-digitaltwin/objects
+    restart: unless-stopped
+
+  soc-triage-worker:
+    build:
+      context: .
+      target: soc-triage-worker
+    environment: *runtime-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./deploy/certs:/certs:ro
+    restart: unless-stopped
+
+  itam-sync-worker:
+    build:
+      context: .
+      target: itam-sync-worker
+    environment: *runtime-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./deploy/certs:/certs:ro
     restart: unless-stopped
 
   migrate:

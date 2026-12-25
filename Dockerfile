@@ -44,6 +44,26 @@ RUN mkdir -p /var/lib/pace-digitaltwin/objects \
 USER 1001
 CMD ["npm", "run", "worker:pdf"]
 
+FROM migrator-dependencies AS soc-triage-worker
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --chown=node:node prisma.config.ts tsconfig.json package.json ./
+COPY --chown=node:node prisma ./prisma
+COPY --chown=node:node src ./src
+RUN npm run db:generate
+USER node
+CMD ["npm", "run", "worker:soc-triage"]
+
+FROM migrator-dependencies AS itam-sync-worker
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --chown=node:node prisma.config.ts tsconfig.json package.json ./
+COPY --chown=node:node prisma ./prisma
+COPY --chown=node:node src ./src
+RUN npm run db:generate
+USER node
+CMD ["npm", "run", "worker:itam-sync"]
+
 FROM base AS runner
 WORKDIR /app
 ENV NODE_ENV=production \

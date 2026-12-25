@@ -1,3 +1,4 @@
+import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import {
@@ -14,6 +15,7 @@ interface RouteContext {
 
 export async function GET(_request: Request, context: RouteContext) {
   try {
+    await requireAuth(_request);
     const { drawingId } = await context.params;
     return apiSuccess(await getPdfDrawingDetail(drawingId));
   } catch (error) {
@@ -23,6 +25,7 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], request);
     const { drawingId } = await context.params;
     const body = await request
       .json()
@@ -39,6 +42,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
 export async function DELETE(_request: Request, context: RouteContext) {
   try {
+    await requireRole(["ADMIN", "IT_ENGINEER"], _request);
     const { drawingId } = await context.params;
     await deleteDrawingDocument(drawingId);
     return apiSuccess({ deleted: true });

@@ -1,0 +1,56 @@
+<!--
+  SOC metrics rules. Copy to /var/ossec/etc/rules/ on the Wazuh Manager.
+  HIGH = 80 to 94.99 %, CRITICAL = 95 to 100 %. PCRE2 is required: the default
+  OS_Regex engine has no character classes.
+-->
+<group name="soc,metrics,">
+
+  <rule id="100010" level="3">
+    <decoded_as>soc-metrics-json</decoded_as>
+    <description>SOC Agent Metrics: CPU $(soc_metrics.cpu)%, Memory $(soc_metrics.memory)%, Storage $(soc_metrics.storage)%</description>
+    <group>metrics,health,</group>
+  </rule>
+
+  <rule id="100011" level="10">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.cpu" type="pcre2">^(8[0-9]|9[0-4])(\.[0-9]+)?$</field>
+    <description>HIGH CPU USAGE: $(soc_metrics.cpu)% on $(soc_metrics.hostname)</description>
+    <group>metrics,high_cpu,</group>
+  </rule>
+
+  <rule id="100012" level="14">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.cpu" type="pcre2">^(9[5-9]|100)(\.[0-9]+)?$</field>
+    <description>CRITICAL CPU USAGE: $(soc_metrics.cpu)% on $(soc_metrics.hostname)</description>
+    <group>metrics,critical_cpu,</group>
+  </rule>
+
+  <rule id="100013" level="10">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.memory" type="pcre2">^(8[0-9]|9[0-4])(\.[0-9]+)?$</field>
+    <description>HIGH MEMORY USAGE: $(soc_metrics.memory)% on $(soc_metrics.hostname)</description>
+    <group>metrics,high_memory,</group>
+  </rule>
+
+  <rule id="100014" level="14">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.memory" type="pcre2">^(9[5-9]|100)(\.[0-9]+)?$</field>
+    <description>CRITICAL MEMORY USAGE: $(soc_metrics.memory)% on $(soc_metrics.hostname)</description>
+    <group>metrics,critical_memory,</group>
+  </rule>
+
+  <rule id="100015" level="10">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.storage" type="pcre2">^(8[0-9]|9[0-4])(\.[0-9]+)?$</field>
+    <description>HIGH DISK USAGE: $(soc_metrics.storage)% on $(soc_metrics.hostname)</description>
+    <group>metrics,high_disk,</group>
+  </rule>
+
+  <rule id="100016" level="14">
+    <if_sid>100010</if_sid>
+    <field name="soc_metrics.storage" type="pcre2">^(9[5-9]|100)(\.[0-9]+)?$</field>
+    <description>CRITICAL DISK USAGE: $(soc_metrics.storage)% on $(soc_metrics.hostname)</description>
+    <group>metrics,critical_disk,</group>
+  </rule>
+
+</group>

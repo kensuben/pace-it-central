@@ -1,3 +1,4 @@
+import { requireAuth } from "@/server/auth";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { getFloorSpatial } from "@/server/services/floorMapService";
 export async function GET(
@@ -5,6 +6,7 @@ export async function GET(
   context: { params: Promise<{ floorId: string }> },
 ) {
   try {
+    await requireAuth(request);
     const { floorId } = await context.params;
     return apiSuccess(
       await getFloorSpatial(
