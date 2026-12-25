@@ -4,6 +4,9 @@ FROM node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates openssl \
     && rm -rf /var/lib/apt/lists/*
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false
 
 FROM base AS dependencies
 WORKDIR /app
@@ -30,7 +33,7 @@ COPY --chown=node:node prisma ./prisma
 COPY --chown=node:node src/domain/ports ./src/domain/ports
 RUN npm run db:generate
 USER node
-CMD ["npm", "run", "db:deploy"]
+CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]
 
 FROM migrator-dependencies AS pdf-worker
 WORKDIR /app

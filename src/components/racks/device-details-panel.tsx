@@ -19,7 +19,7 @@ export function DeviceDetailsPanel({ deviceId, scenarioId, rackLabel, virtualMac
       try {
         const response = await fetch(`/api/inventory/${encodeURIComponent(deviceId)}?scenarioId=${encodeURIComponent(scenarioId)}`, { signal: controller.signal });
         const payload = await response.json();
-        if (!response.ok) throw new Error(payload.errors?.[0]?.message ?? "Không thể tải thông tin thiết bị.");
+        if (!response.ok || !payload?.data?.model) throw new Error(payload?.errors?.[0]?.message ?? "Không thể tải thông tin thiết bị.");
         if (!controller.signal.aborted) setDevice(payload.data);
       } catch (reason) {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Không thể tải thông tin thiết bị.");

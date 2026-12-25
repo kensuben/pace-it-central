@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RackDesigner } from "@/components/racks/rack-designer";
 
@@ -43,6 +43,7 @@ it("persists visibility in both directions without opening device details", asyn
   expect(toggle).not.toBeChecked();
   expect(fetchMock).toHaveBeenLastCalledWith("/api/rack-design/scenario/devices/fw", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ action: "topology-visibility", visible: false }) }));
   expect(screen.queryByRole("button", { name: "Đóng thông tin thiết bị" })).not.toBeInTheDocument();
+  await waitFor(() => expect(toggle).toBeEnabled());
   fireEvent.click(toggle);
   expect(await screen.findByText("FW-01 đã hiện trên topology.")).toBeVisible();
   expect(toggle).toBeChecked();

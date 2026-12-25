@@ -453,7 +453,6 @@ function RackCabinet({
               className={`absolute left-11 right-2 z-10 flex items-center gap-2 overflow-hidden rounded border px-2 text-white shadow-lg ${selected?.id === device.id ? "ring-2 ring-cyan-300 border-cyan-200" : ""} ${device.category === "SERVER" ? "border-violet-300/60 bg-gradient-to-r from-violet-950 to-slate-800" : "border-cyan-300/50 bg-gradient-to-r from-cyan-950 to-slate-800"}`}
               draggable={!disabled}
               key={device.id}
-              onClick={() => onSelect(device.id)}
               onDragStart={(event) =>
                 event.dataTransfer.setData(
                   "application/x-rack-device",
@@ -473,6 +472,7 @@ function RackCabinet({
                 type="button"
                 aria-label={`Xem thông tin ${device.hostname}`}
                 aria-pressed={selected?.id === device.id}
+                onClick={() => onSelect(device.id)}
                 className="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-cyan-300"
               >
                 <p className="truncate font-mono text-xs font-bold text-cyan-100">

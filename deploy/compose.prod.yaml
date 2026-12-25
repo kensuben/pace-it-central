@@ -29,6 +29,7 @@ x-runtime-env: &runtime-env
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
   GEOIP_DISABLED: ${GEOIP_DISABLED:-}
   NODE_EXTRA_CA_CERTS: ${NODE_EXTRA_CA_CERTS:-}
+  NPM_CONFIG_UPDATE_NOTIFIER: "false"
 
 # Workers have no HTTP port; healthy means the database is reachable from the container.
 x-worker: &worker
@@ -164,6 +165,7 @@ services:
     image: ${MIGRATOR_IMAGE:?MIGRATOR_IMAGE must match APP_IMAGE commit}
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
     depends_on:
       postgres:
         condition: service_healthy
