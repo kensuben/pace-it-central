@@ -1,134 +1,503 @@
 "use client";
 
-import { Plus } from "lucide-react";
-import { useState } from "react";
+import {
+  Building2,
+  GitFork,
+  Layers,
+  ListTree,
+  MapPin,
+  Plus,
+  Search,
+  Users,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { useResource, useUser } from "@/components/itam/api";
 import { confirmDelete } from "@/components/itam/delete";
 import { EntityFormModal } from "@/components/itam/entity-form-modal";
 import { buildQuery, canEditItam, flattenTree, humanize } from "@/components/itam/format";
+import { OrgChartCanvas } from "@/components/itam/org-chart-canvas";
 import { Badge } from "@/components/itam/status-badges";
 import type { OrgData, OrgUnit, Person } from "@/components/itam/types";
-import { DataTable, EmptyState, ErrorNotice, inputClass, KpiStrip, PageHeader, Pager, ReadOnlyNotice, Select, Skeleton, Tabs } from "@/components/itam/ui";
+import {
+  DataTable,
+  EmptyState,
+  ErrorNotice,
+  inputClass,
+  KpiStrip,
+  PageHeader,
+  Pager,
+  ReadOnlyNotice,
+  Select,
+  Skeleton,
+  Tabs,
+} from "@/components/itam/ui";
 import { Button } from "@/components/ui/button";
 
-const TABS = [{ id: "structure", label: "Structure" }, { id: "people", label: "People" }] as const;
 const PAGE_SIZE = 50;
-type Editing = { type: "unit"; record?: OrgUnit } | { type: "person"; record?: Person } | null;
+type OrgTab = "chart" | "table" | "people";
+type Editing =
+  | { type: "unit"; record?: OrgUnit; defaultParentId?: string }
+  | { type: "person"; record?: Person }
+  | null;
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 export default function OrganizationPage() {
   const user = useUser();
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("structure");
+  const [tab, setTab] = useState<OrgTab>("chart");
   const [editing, setEditing] = useState<Editing>(null);
+  const [unitSearch, setUnitSearch] = useState("");
   const [filters, setFilters] = useState({ search: "", departmentId: "", locationId: "" });
   const [page, setPage] = useState(1);
-  const org = useResource<OrgData>("/api/organization");
-  const people = useResource<Person[]>(`/api/people${buildQuery({ ...filters, page, pageSize: PAGE_SIZE })}`);
-  // Unfiltered total for the KPI card.
-  const allPeople = useResource<Person[]>("/api/people?pageSize=1");
-  const canEdit = canEditItam(user?.role);
-  const units = org.data?.items ?? [];
-  const byId = new Map(units.map((unit) => [unit.id, unit]));
-  const count = (kind: OrgUnit["kind"]) => (org.data ? units.filter((unit) => unit.kind === kind).length : undefined);
 
-  const reload = () => { org.reload(); people.reload(); allPeople.reload(); };
-  const update = (patch: Partial<typeof filters>) => { setFilters((current) => ({ ...current, ...patch })); setPage(1); };
-  const unitOptions = (kind: OrgUnit["kind"]) => units.filter((unit) => unit.kind === kind).map((unit) => ({ value: unit.id, label: unit.name }));
-  const add = () => setEditing({ type: tab === "structure" ? "unit" : "person" });
+  const org = useResource<OrgData>("/api/organization");
+  const people = useResource<Person[]>(
+    `/api/people${buildQuery({ ...filters, page, pageSize: PAGE_SIZE })}`,
+  );
+  // Unfiltered total for the KPI card and tab badge.
+  const allPeople = useResource<Person[]>("/api/people?pageSize=1");
+
+  const canEdit = canEditItam(user?.role);
+  const units = useMemo(() => org.data?.items ?? [], [org.data]);
+  const byId = useMemo(() => new Map(units.map((unit) => [unit.id, unit])), [units]);
+  const count = (kind: OrgUnit["kind"]) =>
+    org.data ? units.filter((unit) => unit.kind === kind).length : undefined;
+  const peopleTotal = allPeople.data ? Number(allPeople.meta.total ?? 0) : undefined;
+
+  const filteredTableRows = useMemo(() => {
+    const flat = org.data ? flattenTree(org.data.tree) : [];
+    const needle = unitSearch.trim().toLowerCase();
+    if (!needle) return flat;
+    return flat.filter(
+      ({ node }) =>
+        node.name.toLowerCase().includes(needle) ||
+        node.code.toLowerCase().includes(needle) ||
+        (node.supportTeam?.toLowerCase().includes(needle) ?? false),
+    );
+  }, [org.data, unitSearch]);
+
+  const reload = () => {
+    org.reload();
+    people.reload();
+    allPeople.reload();
+  };
+  const update = (patch: Partial<typeof filters>) => {
+    setFilters((current) => ({ ...current, ...patch }));
+    setPage(1);
+  };
+  const unitOptions = (kind: OrgUnit["kind"]) =>
+    units
+      .filter((unit) => unit.kind === kind)
+      .map((unit) => ({ value: unit.id, label: unit.name }));
+  const add = () => setEditing({ type: tab === "people" ? "person" : "unit" });
 
   async function remove(url: string, label: string) {
     if (await confirmDelete(url, label)) reload();
   }
 
-  const actions = (edit: () => void, url: string, label: string) =>
+  const tabs = [
+    {
+      id: "chart" as const,
+      label: "Org Chart",
+      icon: <GitFork size={15} />,
+      count: org.data ? units.length : undefined,
+    },
+    {
+      id: "table" as const,
+      label: "Structure Table",
+      icon: <ListTree size={15} />,
+    },
+    {
+      id: "people" as const,
+      label: "People",
+      icon: <Users size={15} />,
+      count: peopleTotal,
+    },
+  ];
+
+  const actions = (
+    edit: () => void,
+    url: string,
+    label: string,
+    onAddChild?: () => void,
+  ) =>
     canEdit && (
-      <div className="flex justify-end gap-2">
-        <Button onClick={edit} size="sm" type="button" variant="outline">Edit</Button>
-        <Button onClick={() => void remove(url, label)} size="sm" type="button" variant="ghost">Delete</Button>
+      <div className="flex justify-end gap-1.5">
+        {onAddChild && (
+          <Button
+            onClick={onAddChild}
+            size="sm"
+            title="Add child unit"
+            type="button"
+            variant="ghost"
+          >
+            <Plus size={14} />
+            Child
+          </Button>
+        )}
+        <Button onClick={edit} size="sm" type="button" variant="outline">
+          Edit
+        </Button>
+        <Button onClick={() => void remove(url, label)} size="sm" type="button" variant="ghost">
+          Delete
+        </Button>
       </div>
     );
 
   return (
     <AppShell>
       <div className="space-y-6">
-        <PageHeader description="Organizations, locations, departments and the people in them." title="Organization">
-          {canEdit && <Button onClick={add} type="button"><Plus size={16} />{tab === "structure" ? "Add unit" : "Add person"}</Button>}
+        <PageHeader
+          description="Interactive organization chart, locations, departments and the people in them."
+          eyebrow="IT Assets & CMDB"
+          title="Organization"
+        >
+          {canEdit && (
+            <Button onClick={add} type="button">
+              <Plus size={16} />
+              {tab === "people" ? "Add person" : "Add unit"}
+            </Button>
+          )}
         </PageHeader>
         {user && !canEdit && <ReadOnlyNotice />}
-        <KpiStrip items={[
-          { label: "Organizations", value: count("ORGANIZATION") },
-          { label: "Locations", value: count("LOCATION") },
-          { label: "Departments", value: count("DEPARTMENT") },
-          { label: "People", value: allPeople.data ? Number(allPeople.meta.total ?? 0) : undefined },
-        ]} />
-        <Tabs active={tab} onChange={setTab} tabs={TABS} />
 
-        {tab === "structure" ? (
-          org.error ? <ErrorNotice error={org.error} onRetry={org.reload} />
-          : !org.data ? <Skeleton />
-          : units.length === 0 ? (
-            <EmptyState description="Units group people and assets by organization, location and department." title="No organization units yet">
-              {canEdit && <Button onClick={add} type="button">Create your first organization</Button>}
+        <KpiStrip
+          items={[
+            {
+              label: "Organizations",
+              value: count("ORGANIZATION"),
+              icon: <Building2 size={17} />,
+              tone: "blue",
+            },
+            {
+              label: "Locations",
+              value: count("LOCATION"),
+              icon: <MapPin size={17} />,
+              tone: "cyan",
+            },
+            {
+              label: "Departments",
+              value: count("DEPARTMENT"),
+              icon: <Layers size={17} />,
+              tone: "amber",
+            },
+            {
+              label: "People",
+              value: peopleTotal,
+              icon: <Users size={17} />,
+              tone: "emerald",
+            },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Tabs active={tab} onChange={setTab} tabs={tabs} />
+          {tab === "table" && (
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                size={15}
+              />
+              <input
+                aria-label="Filter units"
+                className={`${inputClass} pl-9`}
+                onChange={(event) => setUnitSearch(event.target.value)}
+                placeholder="Filter unit, code, team…"
+                type="search"
+                value={unitSearch}
+              />
+            </div>
+          )}
+        </div>
+
+        {tab === "chart" ? (
+          org.error ? (
+            <ErrorNotice error={org.error} onRetry={org.reload} />
+          ) : !org.data ? (
+            <Skeleton rows={6} />
+          ) : units.length === 0 ? (
+            <EmptyState
+              description="Units group people and assets by organization, location and department."
+              title="No organization units yet"
+            >
+              {canEdit && (
+                <Button onClick={add} type="button">
+                  Create your first organization
+                </Button>
+              )}
             </EmptyState>
           ) : (
-            <DataTable headers={["Unit", "Type", "Parent", "Support team", "Assets", "People", "Devices active / offline", ""]}>
-              {flattenTree(org.data.tree).map(({ node, depth }) => (
+            <OrgChartCanvas
+              canEdit={canEdit}
+              onAddChild={(parentId) =>
+                setEditing({ type: "unit", defaultParentId: parentId })
+              }
+              onDelete={(unit) =>
+                void remove(`/api/organization/${unit.id}`, `unit ${unit.name}`)
+              }
+              onEdit={(unit) => setEditing({ type: "unit", record: unit })}
+              tree={org.data.tree}
+              units={units}
+            />
+          )
+        ) : tab === "table" ? (
+          org.error ? (
+            <ErrorNotice error={org.error} onRetry={org.reload} />
+          ) : !org.data ? (
+            <Skeleton />
+          ) : filteredTableRows.length === 0 ? (
+            <EmptyState
+              description={
+                unitSearch.trim()
+                  ? "Try clearing the filter to view all units."
+                  : "Units group people and assets by organization, location and department."
+              }
+              title={unitSearch.trim() ? "No units match this filter" : "No organization units yet"}
+            >
+              {unitSearch.trim() ? (
+                <Button onClick={() => setUnitSearch("")} type="button" variant="outline">
+                  Clear filter
+                </Button>
+              ) : (
+                canEdit && (
+                  <Button onClick={add} type="button">
+                    Create your first organization
+                  </Button>
+                )
+              )}
+            </EmptyState>
+          ) : (
+            <DataTable
+              headers={[
+                "Unit",
+                "Type",
+                "Parent",
+                "Support team",
+                "Assets",
+                "People",
+                "Devices active / offline",
+                "",
+              ]}
+            >
+              {filteredTableRows.map(({ node, depth }) => (
                 <tr key={node.id}>
-                  <td style={{ paddingLeft: `${0.75 + depth * 1.25}rem` }}>
-                    <strong>{node.name}</strong><span className="block text-xs text-muted-foreground">{node.code}{node.description ? ` · ${node.description}` : ""}</span>
+                  <td style={{ paddingLeft: `${0.9 + depth * 1.4}rem` }}>
+                    <div className="flex items-center gap-2">
+                      {depth > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="h-4 w-2.5 shrink-0 rounded-bl border-b border-l border-[#59cbe8]/35"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <strong className="font-display font-semibold text-foreground">
+                          {node.name}
+                        </strong>
+                        <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#abe3fe]/85">
+                            {node.code}
+                          </span>
+                          {node.description && (
+                            <span className="max-w-xs truncate">{node.description}</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
                   </td>
-                  <td><Badge tone={node.kind === "ORGANIZATION" ? "green" : node.kind === "LOCATION" ? "blue" : "violet"}>{humanize(node.kind)}</Badge></td>
-                  <td>{(node.parentId && byId.get(node.parentId)?.name) || "—"}</td>
-                  <td>{node.supportTeam ?? "—"}</td>
+                  <td>
+                    <Badge
+                      tone={
+                        node.kind === "ORGANIZATION"
+                          ? "blue"
+                          : node.kind === "LOCATION"
+                            ? "violet"
+                            : "gray"
+                      }
+                    >
+                      {humanize(node.kind)}
+                    </Badge>
+                  </td>
+                  <td className="text-muted-foreground">
+                    {(node.parentId && byId.get(node.parentId)?.name) || "—"}
+                  </td>
+                  <td className="text-muted-foreground">{node.supportTeam ?? "—"}</td>
                   {(["assetCount", "personCount"] as const).map((key) => (
                     <td className="tabular-nums" key={key}>
-                      {node[key]}
-                      {node.subtree[key] !== node[key] && <span className="block text-xs text-muted-foreground">{node.subtree[key]} incl. sub-units</span>}
+                      <span className="font-medium text-foreground">{node[key]}</span>
+                      {node.subtree[key] !== node[key] && (
+                        <span className="block text-xs text-muted-foreground">
+                          {node.subtree[key]} incl. sub-units
+                        </span>
+                      )}
                     </td>
                   ))}
-                  <td className="tabular-nums"><span className="text-emerald-300">{node.activeDeviceCount}</span> / <span className={node.offlineDeviceCount ? "text-red-300" : undefined}>{node.offlineDeviceCount}</span></td>
-                  <td>{actions(() => setEditing({ type: "unit", record: node }), `/api/organization/${node.id}`, `unit ${node.name}`)}</td>
+                  <td className="tabular-nums">
+                    <span className="text-emerald-300">{node.activeDeviceCount}</span>
+                    <span className="mx-1 text-muted-foreground/50">/</span>
+                    <span
+                      className={
+                        node.offlineDeviceCount
+                          ? "text-rose-300"
+                          : "text-muted-foreground"
+                      }
+                    >
+                      {node.offlineDeviceCount}
+                    </span>
+                  </td>
+                  <td>
+                    {actions(
+                      () => setEditing({ type: "unit", record: node }),
+                      `/api/organization/${node.id}`,
+                      `unit ${node.name}`,
+                      () => setEditing({ type: "unit", defaultParentId: node.id }),
+                    )}
+                  </td>
                 </tr>
               ))}
             </DataTable>
           )
         ) : (
           <div className="space-y-4">
-            <div className="grid gap-2 sm:grid-cols-3">
-              <input aria-label="Search people" className={inputClass} maxLength={200} onChange={(event) => update({ search: event.target.value })} placeholder="Search name, email, employee code…" type="search" value={filters.search} />
-              <Select aria-label="Department" empty="All departments" onChange={(event) => update({ departmentId: event.target.value })} options={unitOptions("DEPARTMENT")} value={filters.departmentId} />
-              <Select aria-label="Location" empty="All locations" onChange={(event) => update({ locationId: event.target.value })} options={unitOptions("LOCATION")} value={filters.locationId} />
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  size={15}
+                />
+                <input
+                  aria-label="Search people"
+                  className={`${inputClass} pl-9`}
+                  maxLength={200}
+                  onChange={(event) => update({ search: event.target.value })}
+                  placeholder="Search name, email, employee code…"
+                  type="search"
+                  value={filters.search}
+                />
+              </div>
+              <Select
+                aria-label="Department"
+                empty="All departments"
+                onChange={(event) => update({ departmentId: event.target.value })}
+                options={unitOptions("DEPARTMENT")}
+                value={filters.departmentId}
+              />
+              <Select
+                aria-label="Location"
+                empty="All locations"
+                onChange={(event) => update({ locationId: event.target.value })}
+                options={unitOptions("LOCATION")}
+                value={filters.locationId}
+              />
             </div>
-            {people.error ? <ErrorNotice error={people.error} onRetry={people.reload} />
-              : people.loading || !people.data ? <Skeleton />
-              : people.data.length === 0 ? (
-                <EmptyState title={Object.values(filters).some(Boolean) ? "No people match these filters" : "No people yet"}>
-                  {canEdit && <Button onClick={add} type="button">Add person</Button>}
-                </EmptyState>
-              ) : (
-                <>
-                  <DataTable headers={["Name", "Email", "Employee code", "Title", "Department", "Location", "Assets", ""]}>
-                    {people.data.map((person) => (
-                      <tr key={person.id}>
-                        <td><strong>{person.fullName}</strong>{!person.isActive && <span className="ml-2"><Badge>Inactive</Badge></span>}</td>
-                        <td>{person.email}</td>
-                        <td>{person.employeeCode ?? "—"}</td>
-                        <td>{person.title ?? "—"}</td>
-                        <td>{person.department?.name ?? "—"}</td>
-                        <td>{person.location?.name ?? "—"}</td>
-                        <td className="tabular-nums">{person._count.assets}</td>
-                        <td>{actions(() => setEditing({ type: "person", record: person }), `/api/people/${person.id}`, person.fullName)}</td>
-                      </tr>
-                    ))}
-                  </DataTable>
-                  <Pager onChange={setPage} page={page} pageSize={PAGE_SIZE} total={Number(people.meta.total ?? 0)} />
-                </>
-              )}
+            {people.error ? (
+              <ErrorNotice error={people.error} onRetry={people.reload} />
+            ) : people.loading || !people.data ? (
+              <Skeleton />
+            ) : people.data.length === 0 ? (
+              <EmptyState
+                description={
+                  Object.values(filters).some(Boolean)
+                    ? "No team members match the current search or filter."
+                    : "Add staff members to assign hardware assets and link departments."
+                }
+                title={
+                  Object.values(filters).some(Boolean)
+                    ? "No people match these filters"
+                    : "No people yet"
+                }
+              >
+                {canEdit && (
+                  <Button onClick={add} type="button">
+                    <Plus size={16} />
+                    Add person
+                  </Button>
+                )}
+              </EmptyState>
+            ) : (
+              <>
+                <DataTable
+                  headers={[
+                    "Name",
+                    "Email",
+                    "Employee code",
+                    "Title",
+                    "Department",
+                    "Location",
+                    "Assets",
+                    "",
+                  ]}
+                >
+                  {people.data.map((person) => (
+                    <tr key={person.id}>
+                      <td>
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="grid size-8 shrink-0 place-items-center rounded-lg border border-[#2885f1]/30 bg-[#0047af]/35 font-display text-xs font-semibold text-[#6ce0ff]"
+                          >
+                            {initials(person.fullName)}
+                          </span>
+                          <div className="min-w-0">
+                            <strong className="font-medium text-foreground">
+                              {person.fullName}
+                            </strong>
+                            {!person.isActive && (
+                              <span className="ml-2">
+                                <Badge>Inactive</Badge>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="text-muted-foreground">{person.email}</td>
+                      <td>
+                        {person.employeeCode ? (
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-xs text-[#abe3fe]/85">
+                            {person.employeeCode}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>{person.title ?? "—"}</td>
+                      <td>{person.department?.name ?? "—"}</td>
+                      <td>{person.location?.name ?? "—"}</td>
+                      <td className="tabular-nums font-medium">{person._count.assets}</td>
+                      <td>
+                        {actions(
+                          () => setEditing({ type: "person", record: person }),
+                          `/api/people/${person.id}`,
+                          person.fullName,
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </DataTable>
+                <Pager
+                  onChange={setPage}
+                  page={page}
+                  pageSize={PAGE_SIZE}
+                  total={Number(people.meta.total ?? 0)}
+                />
+              </>
+            )}
           </div>
         )}
       </div>
-      {editing && <EntityFormModal {...editing} onClose={() => setEditing(null)} onSaved={reload} />}
+      {editing && (
+        <EntityFormModal
+          {...editing}
+          onClose={() => setEditing(null)}
+          onSaved={reload}
+        />
+      )}
     </AppShell>
   );
 }

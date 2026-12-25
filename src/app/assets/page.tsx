@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, FileSignature, Plug, Plus, Upload } from "lucide-react";
+import { CheckCircle2, Download, FileSignature, Laptop, Link2, Plug, Plus, ShieldAlert, Upload, UserX } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -37,7 +37,7 @@ export default function AssetsPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        <PageHeader description="Hardware inventory, ownership, warranty and Digital Twin links." title="IT Assets">
+        <PageHeader description="Hardware inventory, ownership, warranty and Digital Twin links." eyebrow="IT Assets & CMDB" title="IT Assets">
           {canEdit && <Button onClick={() => setAdding(true)} type="button"><Plus size={16} />Add Asset</Button>}
           {canEdit && <Button onClick={() => setImporting(true)} type="button" variant="outline"><Upload size={16} />Import CSV</Button>}
           <a className={buttonVariants({ variant: "outline" })} download href={`/api/assets${buildQuery({ ...filters, format: "csv" })}`}><Download size={16} />Export CSV</a>
@@ -46,11 +46,11 @@ export default function AssetsPage() {
         </PageHeader>
         {user && !canEdit && <ReadOnlyNotice />}
         <KpiStrip items={[
-          { label: "Total assets", value: summary?.total },
-          { label: "In use", value: summary?.inUse },
-          { label: "Warranty expiring (60d)", value: summary?.warrantyExpiringSoon },
-          { label: "Linked to Digital Twin", value: summary?.linkedToDigitalTwin, hint: summary ? `${summary.linkedToWazuh} with Wazuh agent` : undefined },
-          { label: "Unassigned", value: summary?.unassigned },
+          { label: "Total assets", value: summary?.total, icon: <Laptop size={17} />, tone: "blue" },
+          { label: "In use", value: summary?.inUse, icon: <CheckCircle2 size={17} />, tone: "emerald" },
+          { label: "Warranty expiring (60d)", value: summary?.warrantyExpiringSoon, icon: <ShieldAlert size={17} />, tone: "amber" },
+          { label: "Linked to Digital Twin", value: summary?.linkedToDigitalTwin, hint: summary ? `${summary.linkedToWazuh} with Wazuh agent` : undefined, icon: <Link2 size={17} />, tone: "cyan" },
+          { label: "Unassigned", value: summary?.unassigned, icon: <UserX size={17} />, tone: "rose" },
         ]} />
 
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">

@@ -15,37 +15,101 @@ export const inputClass =
 export const textareaClass = cn(inputClass, "h-auto min-h-24 py-2");
 export const linkClass = "font-medium text-[#59cbe8] underline-offset-4 hover:underline";
 
-export function PageHeader({ title, description, back, children }: {
+export function PageHeader({ title, eyebrow, description, back, children }: {
   title: React.ReactNode;
+  eyebrow?: string;
   description?: React.ReactNode;
   back?: { href: string; label: string };
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
+    <div className="relative flex flex-wrap items-end justify-between gap-4 pb-5">
       <div className="min-w-0">
         {back && <Link className={cn(linkClass, "text-xs")} href={back.href}>← {back.label}</Link>}
+        {eyebrow && (
+          <p className="mt-1 inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#59cbe8]">
+            <span aria-hidden="true" className="h-px w-4 bg-[#59cbe8]/70" />
+            {eyebrow}
+          </p>
+        )}
         <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-foreground break-words sm:text-3xl">{title}</h1>
         {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-[#2885f1]/45 via-border to-transparent"
+      />
     </div>
   );
 }
 
-export function KpiStrip({ items }: { items: { label: string; value: number | undefined; hint?: string }[] }) {
+export type KpiTone = "blue" | "cyan" | "emerald" | "amber" | "rose";
+
+const KPI_ACCENTS: Record<KpiTone, { bar: string; icon: string; glow: string }> = {
+  blue: {
+    bar: "from-[#2885f1] via-[#59cbe8]/45 to-transparent",
+    icon: "border-[#2885f1]/30 bg-[#0047af]/30 text-[#7cc2ff]",
+    glow: "bg-[#2885f1]/10",
+  },
+  cyan: {
+    bar: "from-[#59cbe8] via-[#2885f1]/40 to-transparent",
+    icon: "border-[#59cbe8]/30 bg-[#59cbe8]/15 text-[#6ce0ff]",
+    glow: "bg-[#59cbe8]/10",
+  },
+  emerald: {
+    bar: "from-emerald-400 via-emerald-400/35 to-transparent",
+    icon: "border-emerald-400/30 bg-emerald-500/15 text-emerald-300",
+    glow: "bg-emerald-400/10",
+  },
+  amber: {
+    bar: "from-[#fecd42] via-[#f99a18]/35 to-transparent",
+    icon: "border-[#fecd42]/30 bg-[#fecd42]/12 text-[#fecd42]",
+    glow: "bg-[#fecd42]/8",
+  },
+  rose: {
+    bar: "from-rose-400 via-rose-400/35 to-transparent",
+    icon: "border-rose-400/30 bg-rose-500/15 text-rose-300",
+    glow: "bg-rose-400/10",
+  },
+};
+
+function kpiGridClass(count: number): string {
+  if (count <= 2) return "grid grid-cols-1 gap-3 sm:grid-cols-2";
+  if (count === 3) return "grid grid-cols-1 gap-3 sm:grid-cols-3";
+  if (count === 4) return "grid grid-cols-2 gap-3 lg:grid-cols-4";
+  return "grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5";
+}
+
+export function KpiStrip({ items }: {
+  items: { label: string; value: number | undefined; hint?: string; icon?: React.ReactNode; tone?: KpiTone }[];
+}) {
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-      {items.map((item) => (
-        <Card className="relative gap-1 overflow-hidden py-4 sm:gap-1 sm:py-4" key={item.label}>
-          <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1]/70 via-[#59cbe8]/40 to-transparent" />
-          <CardContent>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{item.label}</p>
-            <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{item.value ?? "—"}</p>
-            {item.hint && <p className="mt-0.5 text-xs text-muted-foreground">{item.hint}</p>}
-          </CardContent>
-        </Card>
-      ))}
+    <div className={kpiGridClass(items.length)}>
+      {items.map((item) => {
+        const accent = KPI_ACCENTS[item.tone ?? "blue"];
+        return (
+          <Card
+            className="group relative gap-1 overflow-hidden py-4 transition-colors duration-150 hover:border-[#2885f1]/45 sm:gap-1 sm:py-4"
+            key={item.label}
+          >
+            <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r", accent.bar)} />
+            <span aria-hidden="true" className={cn("pointer-events-none absolute -right-8 -top-8 size-24 rounded-full blur-2xl opacity-70", accent.glow)} />
+            <CardContent className="relative flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{item.label}</p>
+                <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{item.value ?? "—"}</p>
+                {item.hint && <p className="mt-0.5 text-xs text-muted-foreground">{item.hint}</p>}
+              </div>
+              {item.icon && (
+                <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg border transition-transform duration-150 group-hover:scale-105", accent.icon)}>
+                  {item.icon}
+                </span>
+              )}
+            </CardContent>
+          </Card>
+        );
+      })}
     </div>
   );
 }
@@ -86,9 +150,9 @@ export function ReadOnlyNotice() {
 
 export function DataTable({ headers, children }: { headers: string[]; children: React.ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
-      <table className="w-full min-w-[48rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-3 [&_td]:align-top [&_th]:px-3.5 [&_th]:py-2.5">
-        <thead className="border-b border-border bg-[#0e1726] text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+    <div className="overflow-x-auto rounded-xl border border-border bg-gradient-to-b from-[#132033]/90 to-[#0f1928]/95 shadow-[0_6px_24px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.04)]">
+      <table className="w-full min-w-[48rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-3 [&_td]:align-middle [&_th]:px-3.5 [&_th]:py-3">
+        <thead className="border-b border-border bg-[#0c1522]/95 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
           <tr>{headers.map((header, index) => <th key={`${header}-${index}`} scope="col">{header}</th>)}</tr>
         </thead>
         <tbody className="divide-y divide-white/[0.06]">{children}</tbody>
@@ -110,12 +174,47 @@ export function Pager({ page, pageSize, total, onChange }: { page: number; pageS
   );
 }
 
-export function Tabs<T extends string>({ tabs, active, onChange }: { tabs: readonly { id: T; label: string }[]; active: T; onChange: (id: T) => void }) {
+export function Tabs<T extends string>({ tabs, active, onChange }: {
+  tabs: readonly { id: T; label: string; icon?: React.ReactNode; count?: number }[];
+  active: T;
+  onChange: (id: T) => void;
+}) {
   return (
-    <div className="flex gap-1 rounded-xl border border-border bg-[#0e1726] p-1" role="tablist">
-      {tabs.map((tab) => (
-        <button aria-selected={active === tab.id} className={cn("h-9 flex-1 cursor-pointer rounded-lg px-4 text-sm font-medium transition-colors", active === tab.id ? "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]" : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground")} key={tab.id} onClick={() => onChange(tab.id)} role="tab" type="button">{tab.label}</button>
-      ))}
+    <div
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-border bg-[#0c1522]/90 p-1 shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]"
+      role="tablist"
+    >
+      {tabs.map((tab) => {
+        const isActive = active === tab.id;
+        return (
+          <button
+            aria-selected={isActive}
+            className={cn(
+              "inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-4 text-sm font-medium whitespace-nowrap transition-all duration-150",
+              isActive
+                ? "bg-gradient-to-b from-[#2885f1] to-[#1d6fd6] text-white shadow-[0_2px_10px_rgba(40,133,241,0.35),inset_0_1px_0_rgba(255,255,255,0.22)]"
+                : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
+            )}
+            key={tab.id}
+            onClick={() => onChange(tab.id)}
+            role="tab"
+            type="button"
+          >
+            {tab.icon && <span className={cn("shrink-0", isActive ? "text-white" : "opacity-75")}>{tab.icon}</span>}
+            <span>{tab.label}</span>
+            {tab.count !== undefined && (
+              <span
+                className={cn(
+                  "rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none",
+                  isActive ? "bg-white/20 text-white" : "bg-white/[0.07] text-muted-foreground",
+                )}
+              >
+                {tab.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -138,7 +237,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => dialog?.close();
   }, []);
   return (
-    <dialog aria-labelledby={titleId} className="m-auto max-h-[90vh] w-[min(95vw,44rem)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-[0_28px_80px_rgba(0,0,0,0.65)] backdrop:bg-black/75 backdrop:backdrop-blur-xs" onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
+    <dialog aria-labelledby={titleId} className="m-auto max-h-[90vh] w-[min(95vw,44rem)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-[0_28px_80px_rgba(0,0,0,0.65)] backdrop:bg-black/75 backdrop:backdrop-blur-xs open:animate-in open:fade-in-0 open:zoom-in-95 open:duration-150" onCancel={(event) => { event.preventDefault(); onClose(); }} ref={ref}>
       <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
         <h2 className="font-display text-lg font-semibold tracking-tight" id={titleId}>{title}</h2>
         <Button aria-label="Close" onClick={onClose} size="icon" type="button" variant="ghost"><X size={18} /></Button>

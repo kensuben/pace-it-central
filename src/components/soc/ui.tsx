@@ -19,16 +19,24 @@ export const inputClass =
 
 export function PageHeader({
   title,
+  eyebrow,
   description,
   children,
 }: {
   title: string;
+  eyebrow?: string;
   description: string;
   children?: React.ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
+    <div className="relative mb-6 flex flex-wrap items-end justify-between gap-4 pb-5">
       <div className="min-w-0">
+        {eyebrow && (
+          <p className="mb-1 inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#59cbe8]">
+            <span aria-hidden="true" className="h-px w-4 bg-[#59cbe8]/70" />
+            {eyebrow}
+          </p>
+        )}
         <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
           {title}
         </h1>
@@ -37,6 +45,10 @@ export function PageHeader({
       {children && (
         <div className="flex flex-wrap items-center gap-2">{children}</div>
       )}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-[#2885f1]/45 via-border to-transparent"
+      />
     </div>
   );
 }
@@ -182,13 +194,14 @@ export function StatTile({
   hint?: string;
 }) {
   return (
-    <div className="relative overflow-hidden rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.03)]">
-      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1]/70 via-[#59cbe8]/40 to-transparent" />
-      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+    <div className="relative overflow-hidden rounded-xl border border-border bg-gradient-to-b from-[#132033]/95 to-[#0f1928]/95 p-5 shadow-[0_4px_20px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors duration-150 hover:border-[#2885f1]/45">
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1] via-[#59cbe8]/45 to-transparent" />
+      <span aria-hidden="true" className="pointer-events-none absolute -right-8 -top-8 size-24 rounded-full bg-[#2885f1]/10 blur-2xl opacity-70" />
+      <p className="relative text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
         {label}
       </p>
-      <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{value}</p>
-      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+      <p className="relative mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{value}</p>
+      {hint && <p className="relative mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }

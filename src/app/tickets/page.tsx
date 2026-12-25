@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { AlertTriangle, Clock, Loader2, Plus, Sparkles, Ticket as TicketIcon } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -45,16 +45,16 @@ export default function TicketsPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        <PageHeader description="IT service requests and SOC incidents." title="Tickets">
+        <PageHeader description="IT service requests and SOC incidents." eyebrow="IT Service Management" title="Tickets">
           {canEdit && <Button onClick={() => setCreating(true)} type="button"><Plus size={16} />Create Ticket</Button>}
         </PageHeader>
         {user && !canEdit && <ReadOnlyNotice />}
         <KpiStrip items={[
-          { label: "Open", value: open.value },
-          { label: "In progress", value: inProgress.value },
-          { label: "Waiting", value: waiting.value },
-          { label: "SOC AI tickets", value: soc.value, hint: "All statuses" },
-          { label: "Critical / High", value: critical.value === undefined || high.value === undefined ? undefined : critical.value + high.value, hint: "All statuses" },
+          { label: "Open", value: open.value, icon: <TicketIcon size={17} />, tone: "blue" },
+          { label: "In progress", value: inProgress.value, icon: <Loader2 size={17} />, tone: "cyan" },
+          { label: "Waiting", value: waiting.value, icon: <Clock size={17} />, tone: "amber" },
+          { label: "SOC AI tickets", value: soc.value, hint: "All statuses", icon: <Sparkles size={17} />, tone: "emerald" },
+          { label: "Critical / High", value: critical.value === undefined || high.value === undefined ? undefined : critical.value + high.value, hint: "All statuses", icon: <AlertTriangle size={17} />, tone: "rose" },
         ]} />
         <div className="grid gap-2 sm:grid-cols-4">
           <input aria-label="Search tickets" className={inputClass} maxLength={200} onChange={(event) => update({ search: event.target.value })} placeholder="Search title, text or #number…" type="search" value={filters.search} />

@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { FileSignature, KeyRound, Plus } from "lucide-react";
 import { useState } from "react";
 
 import { AppShell } from "@/components/app-shell";
@@ -13,13 +13,12 @@ import type { Contract, License } from "@/components/itam/types";
 import { DataTable, EmptyState, ErrorNotice, PageHeader, ReadOnlyNotice, Skeleton, Tabs } from "@/components/itam/ui";
 import { Button } from "@/components/ui/button";
 
-const TABS = [{ id: "contracts", label: "Contracts" }, { id: "licenses", label: "Software Licenses" }] as const;
 type Editing = { type: "contract"; record?: Contract } | { type: "license"; record?: License } | null;
 
 export default function ContractsPage() {
   const user = useUser();
   const resource = useResource<{ contracts: Contract[]; licenses: License[] }>("/api/contracts");
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("contracts");
+  const [tab, setTab] = useState<"contracts" | "licenses">("contracts");
   const [editing, setEditing] = useState<Editing>(null);
   const canEdit = canEditItam(user?.role);
   const { contracts = [], licenses = [] } = resource.data ?? {};
@@ -40,11 +39,18 @@ export default function ContractsPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        <PageHeader back={{ href: "/assets", label: "Assets" }} description="Maintenance, warranty and lease contracts, plus software license seats." title="Contracts & Licenses">
+        <PageHeader back={{ href: "/assets", label: "Assets" }} description="Maintenance, warranty and lease contracts, plus software license seats." eyebrow="IT Assets & CMDB" title="Contracts & Licenses">
           {canEdit && <Button onClick={add} type="button"><Plus size={16} />{tab === "contracts" ? "Add contract" : "Add license"}</Button>}
         </PageHeader>
         {user && !canEdit && <ReadOnlyNotice />}
-        <Tabs active={tab} onChange={setTab} tabs={TABS} />
+        <Tabs
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { id: "contracts", label: "Contracts", icon: <FileSignature size={15} />, count: resource.data ? contracts.length : undefined },
+            { id: "licenses", label: "Software Licenses", icon: <KeyRound size={15} />, count: resource.data ? licenses.length : undefined },
+          ]}
+        />
 
         {resource.error ? <ErrorNotice error={resource.error} onRetry={resource.reload} />
           : !resource.data ? <Skeleton />
