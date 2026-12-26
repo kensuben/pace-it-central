@@ -9,6 +9,7 @@ import {
   Building2,
   ChevronDown,
   CircleDollarSign,
+  Cpu,
   Crosshair,
   FileSignature,
   FileText,
@@ -65,6 +66,7 @@ const navigation: readonly NavGroup[] = [
     label: "SOC Monitor",
     items: [
       { href: "/soc", label: "Vigil Alert Flow", shortLabel: "Alert Flow", description: "Luồng cảnh báo và triage bằng AI", icon: Activity, exact: true },
+      { href: "/soc/agents", label: "Wazuh Agents", shortLabel: "Agents", description: "Quản lý, cấu hình nhóm và triển khai Wazuh agent", icon: Cpu },
       { href: "/soc/cases", label: "AI Cases & Approvals", shortLabel: "Cases", description: "Vụ việc và phê duyệt hành động", icon: Briefcase },
       { href: "/soc/alerts", label: "Alert Queue", shortLabel: "Alerts", description: "Hàng đợi cảnh báo", icon: Bell },
       { href: "/soc/logs", label: "Event Explorer", shortLabel: "Logs", description: "Tra cứu sự kiện", icon: Search },

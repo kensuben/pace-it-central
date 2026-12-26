@@ -9,6 +9,11 @@ import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import type { SessionUser } from "@/server/auth";
 
 export const agentIdSchema = z.string().refine(isValidAgentId, "Invalid agent ID.");
+export const groupIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9._-]{1,64}$/, "Group name may only contain letters, numbers, dots, underscores, or hyphens.")
+  .refine((value) => value !== "." && value !== "..", "Invalid group name.");
 export const TIME_RANGES = ["15m", "1h", "6h", "12h", "24h", "7d", "30d"] as const;
 export const timeRangeSchema = z.enum(TIME_RANGES).default("24h");
 

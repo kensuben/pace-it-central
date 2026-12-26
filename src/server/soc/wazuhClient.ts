@@ -174,7 +174,7 @@ export async function getWazuhToken(settings?: ServiceCredentials): Promise<stri
 
 export async function wazuhFetch<T = WazuhList>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; rawBody?: string; contentType?: string } = {},
 ): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const settings = await requireSettings();
@@ -184,11 +184,19 @@ export async function wazuhFetch<T = WazuhList>(
     if (hit && hit.expiresAt > Date.now()) return hit.data as T;
   }
 
+  const encodedBody =
+    init.rawBody !== undefined
+      ? init.rawBody
+      : init.body === undefined
+        ? undefined
+        : JSON.stringify(init.body);
+  const contentType = init.contentType ?? "application/json";
+
   const call = async () =>
     send(`${settings.url}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${await getWazuhToken(settings)}`, "Content-Type": "application/json" },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      headers: { Authorization: `Bearer ${await getWazuhToken(settings)}`, "Content-Type": contentType },
+      body: encodedBody,
     });
 
   let response = await call();
@@ -202,7 +210,12 @@ export async function wazuhFetch<T = WazuhList>(
     response = await call();
   }
   if (!response.ok) {
-    throw new WazuhError("HTTP_ERROR", `Wazuh Manager returned HTTP ${response.status}.`, 502);
+    const details = (await response.text().catch(() => "")).slice(0, 240);
+    throw new WazuhError(
+      "HTTP_ERROR",
+      `Wazuh Manager returned HTTP ${response.status}${details ? `: ${details}` : "."}`,
+      502,
+    );
   }
   const data = (await response.json()) as T;
   if (method === "GET") {
@@ -214,6 +227,26 @@ export async function wazuhFetch<T = WazuhList>(
   return data;
 }
 
+/** Fetches a plain-text / XML file from Wazuh Manager (e.g. group agent.conf). */
+export async function wazuhFetchText(path: string): Promise<string> {
+  const settings = await requireSettings();
+  const call = async () =>
+    send(`${settings.url}${path}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${await getWazuhToken(settings)}` },
+    });
+
+  let response = await call();
+  if (response.status === 401) {
+    token = null;
+    response = await call();
+  }
+  if (!response.ok) {
+    throw new WazuhError("HTTP_ERROR", `Wazuh Manager returned HTTP ${response.status}.`, response.status === 404 ? 404 : 502);
+  }
+  return response.text();
+}
+
 export interface WazuhList<T = Record<string, unknown>> {
   data?: { affected_items?: T[]; total_affected_items?: number };
 }
@@ -222,13 +255,30 @@ export interface WazuhAgent {
   id: string;
   name: string;
   ip?: string;
+  registerIP?: string;
   status?: string;
   version?: string;
   lastKeepAlive?: string;
+  dateAdd?: string;
+  node_name?: string;
+  group?: string[];
+  group_config_status?: string;
   os?: { name?: string; version?: string; platform?: string };
+}
+
+export interface WazuhGroup {
+  name: string;
+  count?: number;
+  mergedSum?: string;
+  configSum?: string;
 }
 
 export async function listAgents(query = "limit=500"): Promise<WazuhAgent[]> {
   const result = await wazuhFetch<WazuhList<WazuhAgent>>(`/agents?${query}`);
+  return result.data?.affected_items ?? [];
+}
+
+export async function listGroups(query = "limit=100"): Promise<WazuhGroup[]> {
+  const result = await wazuhFetch<WazuhList<WazuhGroup>>(`/groups?${query}`);
   return result.data?.affected_items ?? [];
 }
