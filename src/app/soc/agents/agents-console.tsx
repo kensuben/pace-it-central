@@ -38,6 +38,10 @@ import { cn } from "@/lib/utils";
 import type { WazuhAgent, WazuhGroup } from "@/server/soc/wazuhClient";
 
 import {
+  isValidAgentGroup,
+  isValidAgentName,
+  isValidAgentVersion,
+  isValidManagerHost,
   linuxInstallCommand,
   linuxMetricsCollectorCommand,
   macosInstallCommand,
@@ -179,15 +183,16 @@ function insertBeforeClosingTag(xml: string, snippet: string): string {
 }
 
 function CopyBlock({ title, command, hint }: { title: string; command: string | null; hint: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     if (!command) return;
     try {
       await navigator.clipboard.writeText(command);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setCopyState("copied");
+      window.setTimeout(() => setCopyState("idle"), 1800);
     } catch {
-      setCopied(false);
+      setCopyState("failed");
+      window.setTimeout(() => setCopyState("idle"), 2600);
     }
   }
   return (
@@ -199,8 +204,8 @@ function CopyBlock({ title, command, hint }: { title: string; command: string | 
         </span>
         {command && (
           <Button className="h-7 px-2.5 text-xs" onClick={() => void copy()} size="sm" type="button" variant="outline">
-            {copied ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
-            {copied ? "Copied" : "Copy"}
+            {copyState === "copied" ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
+            {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
           </Button>
         )}
       </div>
@@ -781,6 +786,10 @@ function GroupsConfigPanel({
   );
 }
 
+function isIpLiteral(value: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) || value.includes(":");
+}
+
 function DeployAgentPanel({
   groups,
   managerHost,
@@ -790,22 +799,34 @@ function DeployAgentPanel({
   managerHost: string;
   managerVersion: string;
 }) {
-  const [host, setHost] = useState(managerHost);
-  const [version, setVersion] = useState(managerVersion);
+  const [hostOverride, setHostOverride] = useState<string | null>(null);
+  const [versionOverride, setVersionOverride] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
   const [group, setGroup] = useState("");
   const [osTab, setOsTab] = useState<OsTab>("ubuntu");
 
-  const effectiveHost = host || managerHost;
-  const effectiveVersion = version || managerVersion;
-  const options = { agentName: agentName.trim() || undefined, group: group.trim() || undefined };
+  const effectiveHost = hostOverride ?? managerHost;
+  const effectiveVersion = versionOverride ?? managerVersion;
+  const trimmedName = agentName.trim();
+  const trimmedGroup = group.trim();
+  const options = { agentName: trimmedName || undefined, group: trimmedGroup || undefined };
+
+  const hostValid = isValidManagerHost(effectiveHost);
+  const requiresExactVersion = osTab === "windows" || osTab === "macos";
+  const versionValid = requiresExactVersion
+    ? isValidAgentVersion(effectiveVersion)
+    : !effectiveVersion || isValidAgentVersion(effectiveVersion);
+  const nameValid = !trimmedName || isValidAgentName(trimmedName);
+  const groupValid = !trimmedGroup || isValidAgentGroup(trimmedGroup);
+  const hostIsHostname = hostValid && !isIpLiteral(effectiveHost);
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-[#0f1a29]/90 p-5">
       <div>
         <h2 className="font-display text-lg font-semibold text-foreground">Deploy a new Wazuh Agent</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Paste the generated command on the target host. Ensure TCP ports <span className="font-mono text-foreground">1514</span> and <span className="font-mono text-foreground">1515</span> are reachable to your Manager host.
+          Paste the generated script on the target host. Each script runs preflight checks (privileges, DNS, TCP{" "}
+          <span className="font-mono text-foreground">1514</span>/<span className="font-mono text-foreground">1515</span>) and verifies enrollment automatically.
         </p>
       </div>
 
@@ -813,29 +834,49 @@ function DeployAgentPanel({
         <label className="grid gap-1 text-xs font-medium">
           <span>Wazuh Manager host</span>
           <input
+            aria-invalid={effectiveHost.length > 0 && !hostValid}
             className={inputClass}
-            onChange={(e) => setHost(e.target.value.trim())}
+            onChange={(e) => setHostOverride(e.target.value.trim())}
             placeholder="wazuh.pace.edu.vn or IP"
             value={effectiveHost}
           />
+          {!hostValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              Enter a valid hostname or IP address.
+            </span>
+          )}
         </label>
         <label className="grid gap-1 text-xs font-medium">
           <span>Agent version</span>
           <input
+            aria-invalid={!versionValid}
             className={inputClass}
-            onChange={(e) => setVersion(e.target.value.trim())}
+            onChange={(e) => setVersionOverride(e.target.value.trim())}
             placeholder="4.12.0"
             value={effectiveVersion}
           />
+          {!versionValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              {requiresExactVersion
+                ? "Enter an exact x.y.z version (required for this OS)."
+                : "Use x.y.z format or leave blank for latest 4.x."}
+            </span>
+          )}
         </label>
         <label className="grid gap-1 text-xs font-medium">
           <span>Agent name (optional)</span>
           <input
+            aria-invalid={!nameValid}
             className={inputClass}
             onChange={(e) => setAgentName(e.target.value)}
             placeholder="e.g. web-prod-01"
             value={agentName}
           />
+          {!nameValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              Use 1–64 letters, digits, dots, underscores, or hyphens.
+            </span>
+          )}
         </label>
         <label className="grid gap-1 text-xs font-medium">
           <span>Assign group (optional)</span>
@@ -846,7 +887,39 @@ function DeployAgentPanel({
             options={groups.map((g) => ({ value: g.name, label: g.name }))}
             value={group}
           />
+          {!groupValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              Invalid group name format.
+            </span>
+          )}
         </label>
+      </div>
+
+      {/* Deployment Checklist & Warnings */}
+      <div className="space-y-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs text-amber-100">
+        <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+          <ShieldAlert size={14} />
+          Deployment Checklist &amp; Warnings
+        </p>
+        <ul className="list-disc space-y-1 pl-5 text-amber-100/90">
+          <li>
+            <strong>Order matters:</strong> Run <strong>Step 1 (Wazuh Agent)</strong> and wait for{" "}
+            <span className="font-mono text-emerald-200">[OK] Wazuh Agent is active and enrolled</span> BEFORE running the optional Metrics Collector.
+          </li>
+          {hostIsHostname && (
+            <li>
+              <strong>Network warning:</strong> Agents connect directly over raw <strong>TCP 1514 &amp; 1515</strong> (NOT HTTPS 443 through Nginx Proxy Manager). If{" "}
+              <span className="font-mono text-white">{effectiveHost}</span> resolves to a reverse proxy instead of the Wazuh Manager, enter the Manager&apos;s direct IP above.
+            </li>
+          )}
+          {trimmedGroup && (
+            <li>
+              <strong>Group warning:</strong> Confirm group{" "}
+              <span className="font-mono text-white">{trimmedGroup}</span> exists in{" "}
+              <strong>Groups &amp; Config</strong> before enrolling, otherwise <span className="font-mono">wazuh-authd</span> rejects enrollment.
+            </li>
+          )}
+        </ul>
       </div>
 
       <div className="flex flex-wrap gap-1.5" role="tablist">
@@ -875,29 +948,29 @@ function DeployAgentPanel({
       {osTab === "ubuntu" && (
         <CopyBlock
           command={linuxInstallCommand(effectiveHost, effectiveVersion, options)}
-          hint="Enter a valid Manager host, version (or blank), name, and group."
-          title="Ubuntu / Debian (APT)"
+          hint="Fix the invalid field above to generate the Ubuntu / Debian install script."
+          title="Step 1: Install & Verify Wazuh Agent (Ubuntu / Debian APT)"
         />
       )}
       {osTab === "rhel" && (
         <CopyBlock
           command={rhelInstallCommand(effectiveHost, effectiveVersion, options)}
-          hint="Enter a valid Manager host, version (or blank), name, and group."
-          title="RHEL / CentOS / Rocky / AlmaLinux (YUM / DNF)"
+          hint="Fix the invalid field above to generate the RHEL / Rocky / Alma install script."
+          title="Step 1: Install & Verify Wazuh Agent (RHEL / Rocky / Alma YUM / DNF)"
         />
       )}
       {osTab === "windows" && (
         <CopyBlock
           command={windowsInstallCommand(effectiveHost, effectiveVersion, options)}
-          hint="Windows requires an exact x.y.z version and valid Manager host."
-          title="Windows (PowerShell as Administrator)"
+          hint="Windows requires a valid Manager host and exact x.y.z version."
+          title="Step 1: Install & Verify Wazuh Agent (Windows PowerShell as Administrator)"
         />
       )}
       {osTab === "macos" && (
         <CopyBlock
           command={macosInstallCommand(effectiveHost, effectiveVersion, options)}
-          hint="macOS requires an exact x.y.z version and valid Manager host."
-          title="macOS (Apple Silicon / Intel)"
+          hint="macOS requires a valid Manager host and exact x.y.z version."
+          title="Step 1: Install & Verify Wazuh Agent (macOS Apple Silicon / Intel)"
         />
       )}
 
@@ -905,7 +978,7 @@ function DeployAgentPanel({
         <CopyBlock
           command={linuxMetricsCollectorCommand()}
           hint=""
-          title="Optional: PACE Host Metrics Collector (CPU / RAM / Disk)"
+          title="Step 2 (Optional — Run after Step 1): PACE Host Metrics Collector (CPU / RAM / Disk)"
         />
       )}
     </div>
