@@ -113,13 +113,15 @@ fi
 mkdir -p "${certs_dir}" "${config_dir}" "${app_certs_dir}"
 
 # 4. Generate TLS certificates once if not already present.
+# Generate inside the container's own filesystem and stream out via tar so this
+# works under standard Docker, userns-remap, rootless Docker, Snap, and LXC.
 if [[ ! -f "${certs_dir}/root-ca.pem" || ! -f "${certs_dir}/wazuh.manager.pem" || ! -f "${certs_dir}/wazuh.indexer.pem" ]]; then
   echo "Generating Wazuh TLS certificates..."
-  # Run as root so the generator can write and chown files inside root-owned bind mounts.
-  docker run --rm --user 0:0 \
-    -v "${certs_dir}:/certificates/" \
+  docker run --rm --user 0:0 --entrypoint bash \
     -v "${config_dir}/certs.yml:/config/certs.yml:ro" \
-    "${wazuh_certs_image}"
+    "${wazuh_certs_image}" -c \
+    'set -euo pipefail; mkdir -p /certificates; /entrypoint.sh >&2; chmod 755 /certificates; chmod 644 /certificates/*; tar -C /certificates -cf - .' \
+    | tar --no-same-owner -xf - -C "${certs_dir}"
   chmod 755 "${certs_dir}"
   if [[ -f "${certs_dir}/.gitignore" ]]; then
     chmod 644 "${certs_dir}/.gitignore"
@@ -138,23 +140,23 @@ if [[ ! -f "${certs_dir}/root-ca.pem" || ! -f "${certs_dir}/wazuh.manager.pem" |
       exit 1
     fi
   done
-  chmod 644 \
-    "${certs_dir}/root-ca.pem" \
-    "${certs_dir}/root-ca-manager.pem" \
-    "${certs_dir}/wazuh.indexer.pem" \
-    "${certs_dir}/wazuh.manager.pem" \
-    "${certs_dir}/admin.pem"
+  # CA private keys are never mounted into containers.
   for ca_key in "${certs_dir}/root-ca.key" "${certs_dir}/root-ca-manager.key"; do
     if [[ -f "${ca_key}" ]]; then
       chmod 600 "${ca_key}"
     fi
   done
-  if [[ "${EUID}" -eq 0 ]]; then
-    chown 1000:1000 "${certs_dir}/wazuh.indexer-key.pem" "${certs_dir}/admin-key.pem"
-  fi
-  chmod 600 "${certs_dir}/wazuh.indexer-key.pem" "${certs_dir}/admin-key.pem"
-  # 0-wazuh-init copies manager certs into /var/ossec; fix-perms.sh locks server.key to wazuh:wazuh 600.
-  chmod 644 "${certs_dir}/wazuh.manager-key.pem"
+  # Keep bind-mounted certs/keys readable across standard and userns-remapped UIDs.
+  # wazuh.manager's 10-pace-perms.sh locks the copied server.key inside its volume to 600.
+  chmod 644 \
+    "${certs_dir}/root-ca.pem" \
+    "${certs_dir}/root-ca-manager.pem" \
+    "${certs_dir}/wazuh.indexer.pem" \
+    "${certs_dir}/wazuh.indexer-key.pem" \
+    "${certs_dir}/wazuh.manager.pem" \
+    "${certs_dir}/wazuh.manager-key.pem" \
+    "${certs_dir}/admin.pem" \
+    "${certs_dir}/admin-key.pem"
 fi
 
 # 5. Export root CA for PACE IT Central (NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem).
@@ -199,10 +201,7 @@ kibanaserver:
   reserved: true
   description: "Internal service account (unused when Dashboard is not deployed)"
 EOF
-  if [[ "${EUID}" -eq 0 ]]; then
-    chown 1000:1000 "${internal_users_file}"
-  fi
-  chmod 600 "${internal_users_file}"
+  chmod 644 "${internal_users_file}"
 fi
 
 # 7. Pull and start Wazuh stack, waiting until both Indexer and Manager report healthy.
