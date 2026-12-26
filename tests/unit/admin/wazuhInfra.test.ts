@@ -94,5 +94,7 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).toContain("JAVA_HOME=/usr/share/wazuh-indexer/jdk");
     expect(script).toContain("OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk");
     expect(script).toContain('PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"');
+    expect(script).toContain("grep -E '^[$]2[aby][$]'");
+    expect(script).not.toContain('"^\\$2[aby]\\$"');
   });
 });

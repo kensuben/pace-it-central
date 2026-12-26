@@ -169,10 +169,20 @@ if [[ ! -f "${internal_users_file}" || "${rotate_passwords}" == "true" ]]; then
   docker pull "${wazuh_indexer_image}" >/dev/null
   hash_password() {
     local pw="$1"
-    local raw
-    raw="$(docker run --rm --entrypoint bash -e "PW=${pw}" "${wazuh_indexer_image}" -c \
-      'export JAVA_HOME=/usr/share/wazuh-indexer/jdk OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"; /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$PW" | grep -E "^\$2[aby]\$" | tail -n 1')"
-    printf '%s' "${raw}" | tr -d '\r\n'
+    local output hash
+    output="$(docker run --rm --entrypoint bash \
+      -e "PW=${pw}" \
+      -e "JAVA_HOME=/usr/share/wazuh-indexer/jdk" \
+      -e "OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk" \
+      -e "OPENSEARCH_JAVA_OPTS=-Xms256m -Xmx256m" \
+      "${wazuh_indexer_image}" -c \
+      'export PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"; /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$PW"' 2>&1 || true)"
+    hash="$(printf '%s\n' "${output}" | tr -d '\r' | grep -E '^[$]2[aby][$]' | tail -n 1 || true)"
+    if [[ -z "${hash}" ]]; then
+      echo "hash.sh output:" >&2
+      printf '%s\n' "${output}" >&2
+    fi
+    printf '%s' "${hash}"
   }
   admin_hash="$(hash_password "${wazuh_indexer_password}")"
   kibana_pw="$(openssl rand -base64 24 | tr -d '\r\n')Aa1!"
