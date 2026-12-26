@@ -88,4 +88,11 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).not.toContain('${certs_dir}:/certificates/');
     expect(script).toContain("root-ca-manager.pem");
   });
+
+  it("sets bundled JDK path when invoking Wazuh Indexer hash.sh", () => {
+    const script = readRepo("deploy/scripts/deploy-wazuh.sh");
+    expect(script).toContain("JAVA_HOME=/usr/share/wazuh-indexer/jdk");
+    expect(script).toContain("OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk");
+    expect(script).toContain('PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"');
+  });
 });

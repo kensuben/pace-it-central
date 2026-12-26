@@ -171,7 +171,7 @@ if [[ ! -f "${internal_users_file}" || "${rotate_passwords}" == "true" ]]; then
     local pw="$1"
     local raw
     raw="$(docker run --rm --entrypoint bash -e "PW=${pw}" "${wazuh_indexer_image}" -c \
-      '/usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$PW" | tail -n 1')"
+      'export JAVA_HOME=/usr/share/wazuh-indexer/jdk OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"; /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$PW" | grep -E "^\$2[aby]\$" | tail -n 1')"
     printf '%s' "${raw}" | tr -d '\r\n'
   }
   admin_hash="$(hash_password "${wazuh_indexer_password}")"
