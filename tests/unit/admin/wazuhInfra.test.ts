@@ -80,4 +80,11 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).not.toContain("\r\n");
     expect(script).toContain("set -euo pipefail");
   });
+
+  it("runs wazuh-certs-generator as root and restores bind-mount directory permissions", () => {
+    const script = readRepo("deploy/scripts/deploy-wazuh.sh");
+    expect(script).toContain("docker run --rm --user 0:0");
+    expect(script).toContain('chmod 755 "${certs_dir}"');
+    expect(script).toContain("root-ca-manager.pem");
+  });
 });

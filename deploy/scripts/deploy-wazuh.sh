@@ -115,11 +115,40 @@ mkdir -p "${certs_dir}" "${config_dir}" "${app_certs_dir}"
 # 4. Generate TLS certificates once if not already present.
 if [[ ! -f "${certs_dir}/root-ca.pem" || ! -f "${certs_dir}/wazuh.manager.pem" || ! -f "${certs_dir}/wazuh.indexer.pem" ]]; then
   echo "Generating Wazuh TLS certificates..."
-  docker run --rm \
+  # Run as root so the generator can write and chown files inside root-owned bind mounts.
+  docker run --rm --user 0:0 \
     -v "${certs_dir}:/certificates/" \
     -v "${config_dir}/certs.yml:/config/certs.yml:ro" \
     "${wazuh_certs_image}"
-  chmod 644 "${certs_dir}"/*.pem
+  chmod 755 "${certs_dir}"
+  if [[ -f "${certs_dir}/.gitignore" ]]; then
+    chmod 644 "${certs_dir}/.gitignore"
+  fi
+  for required_cert in \
+    root-ca.pem \
+    root-ca-manager.pem \
+    wazuh.indexer.pem \
+    wazuh.indexer-key.pem \
+    wazuh.manager.pem \
+    wazuh.manager-key.pem \
+    admin.pem \
+    admin-key.pem; do
+    if [[ ! -f "${certs_dir}/${required_cert}" ]]; then
+      echo "Missing expected generated certificate: ${certs_dir}/${required_cert}" >&2
+      exit 1
+    fi
+  done
+  chmod 644 \
+    "${certs_dir}/root-ca.pem" \
+    "${certs_dir}/root-ca-manager.pem" \
+    "${certs_dir}/wazuh.indexer.pem" \
+    "${certs_dir}/wazuh.manager.pem" \
+    "${certs_dir}/admin.pem"
+  for ca_key in "${certs_dir}/root-ca.key" "${certs_dir}/root-ca-manager.key"; do
+    if [[ -f "${ca_key}" ]]; then
+      chmod 600 "${ca_key}"
+    fi
+  done
   if [[ "${EUID}" -eq 0 ]]; then
     chown 1000:1000 "${certs_dir}/wazuh.indexer-key.pem" "${certs_dir}/admin-key.pem"
   fi
