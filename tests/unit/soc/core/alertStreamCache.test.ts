@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const indexerSearchMock = vi.fn();
 
 vi.mock("@/server/soc/indexerClient", () => ({
-  ALERT_INDEX: "wazuh-alerts-*",
+  ALERT_INDEX: "wazuh-findings-v5-*,wazuh-alerts-*",
+  FINDINGS_INDEX: "wazuh-findings-v5-*,wazuh-alerts-*",
+  EVENTS_INDEX: "wazuh-events-v5-*,wazuh-findings-v5-*,wazuh-alerts-*",
   indexerSearch: (...args: unknown[]) => indexerSearchMock(...args),
   totalHits: (res: { hits?: { total?: { value?: number } | number } }) =>
     typeof res.hits?.total === "number" ? res.hits.total : (res.hits?.total?.value ?? 0),

@@ -35,17 +35,21 @@ import {
 } from "@/components/itam/ui";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { WazuhAgent, WazuhGroup } from "@/server/soc/wazuhClient";
+import type { WazuhAgent, WazuhEnrollmentToken, WazuhGroup } from "@/server/soc/wazuhClient";
 
 import {
   isValidAgentGroup,
   isValidAgentName,
   isValidAgentVersion,
+  isValidEnrollmentToken,
+  isValidGpgFingerprint,
   isValidManagerHost,
+  isWazuhV5Version,
   linuxInstallCommand,
   linuxMetricsCollectorCommand,
   macosInstallCommand,
   rhelInstallCommand,
+  WAZUH_OFFICIAL_GPG_FPR,
   windowsInstallCommand,
 } from "../devices/enrollCommands";
 
@@ -556,8 +560,9 @@ export function AgentsConsole() {
       ) : (
         <DeployAgentPanel
           groups={groups}
+          isAdmin={isAdmin}
           managerHost={data?.manager?.managerHost ?? ""}
-          managerVersion={cleanVersion(data?.manager?.version) || "4.12.0"}
+          managerVersion={cleanVersion(data?.manager?.version) || "5.0.0"}
         />
       )}
 
@@ -792,10 +797,12 @@ function isIpLiteral(value: string): boolean {
 
 function DeployAgentPanel({
   groups,
+  isAdmin,
   managerHost,
   managerVersion,
 }: {
   groups: WazuhGroup[];
+  isAdmin: boolean;
   managerHost: string;
   managerVersion: string;
 }) {
@@ -803,13 +810,32 @@ function DeployAgentPanel({
   const [versionOverride, setVersionOverride] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
   const [group, setGroup] = useState("");
+  const [enrollmentToken, setEnrollmentToken] = useState("");
+  const [gpgFingerprint, setGpgFingerprint] = useState(WAZUH_OFFICIAL_GPG_FPR);
+  const [tokenTtl, setTokenTtl] = useState("12h");
+  const [tokenMaxUses, setTokenMaxUses] = useState("1");
+  const [tokenDesc, setTokenDesc] = useState("");
+  const [embedCa, setEmbedCa] = useState(true);
+  const [mintBusy, setMintBusy] = useState(false);
+  const [mintMsg, setMintMsg] = useState<string>();
+  const [mintErr, setMintErr] = useState<string>();
   const [osTab, setOsTab] = useState<OsTab>("ubuntu");
 
   const effectiveHost = hostOverride ?? managerHost;
   const effectiveVersion = versionOverride ?? managerVersion;
+  const isV5 = isWazuhV5Version(effectiveVersion);
+  const tokensRes = useResource<{ available: boolean; tokens: WazuhEnrollmentToken[] }>(
+    isV5 ? "/api/soc/agents/tokens" : null,
+  );
   const trimmedName = agentName.trim();
   const trimmedGroup = group.trim();
-  const options = { agentName: trimmedName || undefined, group: trimmedGroup || undefined };
+  const trimmedToken = enrollmentToken.trim();
+  const options = {
+    agentName: trimmedName || undefined,
+    group: trimmedGroup || undefined,
+    enrollmentToken: isV5 ? trimmedToken || undefined : undefined,
+    gpgFingerprint: gpgFingerprint.trim() || WAZUH_OFFICIAL_GPG_FPR,
+  };
 
   const hostValid = isValidManagerHost(effectiveHost);
   const requiresExactVersion = osTab === "windows" || osTab === "macos";
@@ -818,15 +844,70 @@ function DeployAgentPanel({
     : !effectiveVersion || isValidAgentVersion(effectiveVersion);
   const nameValid = !trimmedName || isValidAgentName(trimmedName);
   const groupValid = !trimmedGroup || isValidAgentGroup(trimmedGroup);
+  const tokenValid = !isV5 || !trimmedToken || isValidEnrollmentToken(trimmedToken);
+  const fprValid = isValidGpgFingerprint(gpgFingerprint.trim() || WAZUH_OFFICIAL_GPG_FPR);
   const hostIsHostname = hostValid && !isIpLiteral(effectiveHost);
+
+  async function mintToken() {
+    if (!hostValid) {
+      setMintErr("Enter a valid Manager host/IP before minting a token.");
+      return;
+    }
+    setMintBusy(true);
+    setMintMsg(undefined);
+    setMintErr(undefined);
+    try {
+      const res = await apiRequest<{ token: WazuhEnrollmentToken }>("/api/soc/agents/tokens", {
+        method: "POST",
+        body: {
+          address: effectiveHost,
+          ttl: tokenTtl.trim() || "12h",
+          maxUses: Number(tokenMaxUses) || 1,
+          description: tokenDesc.trim() || undefined,
+          embedCa,
+        },
+      });
+      if (res.data.token?.token) {
+        setEnrollmentToken(res.data.token.token);
+        setMintMsg("Minted enrollment token and injected it into the commands below. Copy it now — Wazuh only returns the raw token once.");
+      } else {
+        setMintMsg("Enrollment token created.");
+      }
+      setTokenDesc("");
+      tokensRes.reload();
+    } catch (cause) {
+      setMintErr(cause instanceof Error ? cause.message : "Could not mint enrollment token.");
+    } finally {
+      setMintBusy(false);
+    }
+  }
+
+  async function revokeToken(tokenId: string) {
+    if (!window.confirm(`Revoke enrollment token "${tokenId}"?`)) return;
+    setMintBusy(true);
+    setMintErr(undefined);
+    try {
+      await apiRequest(`/api/soc/agents/tokens?tokenId=${encodeURIComponent(tokenId)}`, {
+        method: "DELETE",
+      });
+      setMintMsg(`Revoked token "${tokenId}".`);
+      tokensRes.reload();
+    } catch (cause) {
+      setMintErr(cause instanceof Error ? cause.message : "Could not revoke token.");
+    } finally {
+      setMintBusy(false);
+    }
+  }
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-[#0f1a29]/90 p-5">
       <div>
-        <h2 className="font-display text-lg font-semibold text-foreground">Deploy a new Wazuh Agent</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-display text-lg font-semibold text-foreground">Deploy a new Wazuh Agent</h2>
+          <Badge tone={isV5 ? "violet" : "gray"}>{isV5 ? "Wazuh 5.x · HTTPS :1517" : "Wazuh 4.x · Legacy :1514/:1515"}</Badge>
+        </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Paste the generated script on the target host. Each script runs preflight checks (privileges, DNS, TCP{" "}
-          <span className="font-mono text-foreground">1514</span>/<span className="font-mono text-foreground">1515</span>) and verifies enrollment automatically.
+          Hardened script with <span className="font-mono text-foreground">umask 077</span>, isolated <span className="font-mono text-foreground">mktemp</span>, GPG fingerprint check, preflight TCP verification, and <span className="font-mono text-foreground">status=&apos;connected&apos;</span> check.
         </p>
       </div>
 
@@ -837,7 +918,7 @@ function DeployAgentPanel({
             aria-invalid={effectiveHost.length > 0 && !hostValid}
             className={inputClass}
             onChange={(e) => setHostOverride(e.target.value.trim())}
-            placeholder="wazuh.pace.edu.vn or IP"
+            placeholder="192.168.250.20 or wazuh.pace.edu.vn"
             value={effectiveHost}
           />
           {!hostValid && (
@@ -852,14 +933,14 @@ function DeployAgentPanel({
             aria-invalid={!versionValid}
             className={inputClass}
             onChange={(e) => setVersionOverride(e.target.value.trim())}
-            placeholder="4.12.0"
+            placeholder="5.0.0"
             value={effectiveVersion}
           />
           {!versionValid && (
             <span className="text-[11px] font-normal text-rose-300">
               {requiresExactVersion
                 ? "Enter an exact x.y.z version (required for this OS)."
-                : "Use x.y.z format or leave blank for latest 4.x."}
+                : "Use x.y.z format or leave blank for latest 5.x."}
             </span>
           )}
         </label>
@@ -878,22 +959,170 @@ function DeployAgentPanel({
             </span>
           )}
         </label>
-        <label className="grid gap-1 text-xs font-medium">
-          <span>Assign group (optional)</span>
-          <Select
-            aria-label="Assign group"
-            empty="default"
-            onChange={(e) => setGroup(e.target.value)}
-            options={groups.map((g) => ({ value: g.name, label: g.name }))}
-            value={group}
-          />
-          {!groupValid && (
-            <span className="text-[11px] font-normal text-rose-300">
-              Invalid group name format.
-            </span>
-          )}
-        </label>
+        {!isV5 ? (
+          <label className="grid gap-1 text-xs font-medium">
+            <span>Assign group (optional, 4.x)</span>
+            <Select
+              aria-label="Assign group"
+              empty="default"
+              onChange={(e) => setGroup(e.target.value)}
+              options={groups.map((g) => ({ value: g.name, label: g.name }))}
+              value={group}
+            />
+            {!groupValid && (
+              <span className="text-[11px] font-normal text-rose-300">
+                Invalid group name format.
+              </span>
+            )}
+          </label>
+        ) : (
+          <label className="grid gap-1 text-xs font-medium">
+            <span>Enrollment token (optional paste)</span>
+            <input
+              aria-invalid={!tokenValid}
+              className={`${inputClass} font-mono text-xs`}
+              onChange={(e) => setEnrollmentToken(e.target.value.trim())}
+              placeholder="Leave blank to prompt securely"
+              type="password"
+              value={enrollmentToken}
+            />
+            {!tokenValid && (
+              <span className="text-[11px] font-normal text-rose-300">
+                Token contains invalid characters.
+              </span>
+            )}
+          </label>
+        )}
       </div>
+
+      {/* GPG Fingerprint */}
+      <label className="grid gap-1 text-xs font-medium">
+        <span>Wazuh GPG key fingerprint (40-hex pinned verification)</span>
+        <input
+          aria-invalid={!fprValid}
+          className={`${inputClass} font-mono text-xs`}
+          onChange={(e) => setGpgFingerprint(e.target.value)}
+          placeholder={WAZUH_OFFICIAL_GPG_FPR}
+          value={gpgFingerprint}
+        />
+        {!fprValid && (
+          <span className="text-[11px] font-normal text-rose-300">
+            Must be a 40-character hexadecimal GPG fingerprint.
+          </span>
+        )}
+      </label>
+
+      {/* Wazuh 5.0 Enrollment Tokens section */}
+      {isV5 && (
+        <div className="space-y-3 rounded-xl border border-[#59cbe8]/30 bg-[#0b1626]/90 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-foreground">
+                Wazuh 5.0 Enrollment Tokens
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Agents enroll over HTTPS port <span className="font-mono text-foreground">1517</span> with a scoped token (replaces 4.x <span className="font-mono">authd.pass</span>). Leave the token field blank above if you prefer entering it interactively via <span className="font-mono">/dev/tty</span> or <span className="font-mono">WAZUH_TOKEN_FILE</span>.
+              </p>
+            </div>
+            <Button onClick={tokensRes.reload} size="sm" type="button" variant="outline">
+              <RefreshCw size={13} />
+              Refresh
+            </Button>
+          </div>
+
+          {isAdmin && (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-[7rem_6rem_1fr_auto_auto]">
+              <input
+                aria-label="Token TTL"
+                className={`${inputClass} h-9 text-xs`}
+                onChange={(e) => setTokenTtl(e.target.value)}
+                placeholder="12h"
+                value={tokenTtl}
+              />
+              <input
+                aria-label="Token max uses"
+                className={`${inputClass} h-9 text-xs`}
+                min={0}
+                onChange={(e) => setTokenMaxUses(e.target.value)}
+                placeholder="Uses (1)"
+                type="number"
+                value={tokenMaxUses}
+              />
+              <input
+                aria-label="Token description"
+                className={`${inputClass} h-9 text-xs`}
+                onChange={(e) => setTokenDesc(e.target.value)}
+                placeholder="Description (e.g. web servers)"
+                value={tokenDesc}
+              />
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <input
+                  checked={embedCa}
+                  onChange={(e) => setEmbedCa(e.target.checked)}
+                  type="checkbox"
+                />
+                Embed CA
+              </label>
+              <Button disabled={mintBusy || !hostValid} onClick={() => void mintToken()} size="sm" type="button">
+                <Plus size={13} />
+                {mintBusy ? "Minting…" : "Mint Token"}
+              </Button>
+            </div>
+          )}
+
+          {mintErr && <ErrorNotice error={mintErr} />}
+          {mintMsg && (
+            <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200" role="status">
+              {mintMsg}
+            </div>
+          )}
+
+          {(tokensRes.data?.tokens.length ?? 0) > 0 && (
+            <div className="max-h-40 overflow-y-auto rounded-lg border border-border">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-white/[0.03] text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-1.5">ID / Desc</th>
+                    <th className="px-3 py-1.5">Address</th>
+                    <th className="px-3 py-1.5">Uses</th>
+                    <th className="px-3 py-1.5">Expires</th>
+                    <th className="px-3 py-1.5" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06]">
+                  {tokensRes.data?.tokens.map((tk) => (
+                    <tr key={tk.id}>
+                      <td className="px-3 py-1.5 font-mono text-foreground">
+                        {tk.description ? `${tk.description} (${tk.id.slice(0, 8)})` : tk.id.slice(0, 12)}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-muted-foreground">{tk.address}</td>
+                      <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
+                        {tk.uses ?? 0}/{tk.max_uses ? tk.max_uses : "∞"}
+                      </td>
+                      <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
+                        {formatTime(tk.expires)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right">
+                        {isAdmin && (
+                          <button
+                            aria-label={`Revoke token ${tk.id}`}
+                            className="cursor-pointer rounded px-2 py-0.5 text-rose-300 hover:bg-rose-500/15"
+                            disabled={mintBusy}
+                            onClick={() => void revokeToken(tk.id)}
+                            type="button"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Deployment Checklist & Warnings */}
       <div className="space-y-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs text-amber-100">
@@ -904,19 +1133,25 @@ function DeployAgentPanel({
         <ul className="list-disc space-y-1 pl-5 text-amber-100/90">
           <li>
             <strong>Order matters:</strong> Run <strong>Step 1 (Wazuh Agent)</strong> and wait for{" "}
-            <span className="font-mono text-emerald-200">[OK] Wazuh Agent is active and enrolled</span> BEFORE running the optional Metrics Collector.
+            <span className="font-mono text-emerald-200">[OK] Connected to Wazuh Manager</span> BEFORE running the optional Metrics Collector.
           </li>
-          {hostIsHostname && (
+          {isV5 ? (
             <li>
-              <strong>Network warning:</strong> Agents connect directly over raw <strong>TCP 1514 &amp; 1515</strong> (NOT HTTPS 443 through Nginx Proxy Manager). If{" "}
-              <span className="font-mono text-white">{effectiveHost}</span> resolves to a reverse proxy instead of the Wazuh Manager, enter the Manager&apos;s direct IP above.
+              <strong>Wazuh 5.x connectivity:</strong> Ensure TCP <strong>1517</strong> (HTTPS) is reachable directly from the target host to the Manager. The Manager&apos;s <span className="font-mono">remoted</span> certificate SAN must include <span className="font-mono text-white">{effectiveHost || "<host>"}</span> (configured via <span className="font-mono">WAZUH_MANAGER_EXTRA_SANS</span>).
             </li>
+          ) : (
+            hostIsHostname && (
+              <li>
+                <strong>Network warning (4.x):</strong> Agents connect directly over raw <strong>TCP 1514 &amp; 1515</strong> (NOT HTTPS 443 through Nginx Proxy Manager). If{" "}
+                <span className="font-mono text-white">{effectiveHost}</span> resolves to a reverse proxy instead of the Wazuh Manager, enter the Manager&apos;s direct IP above.
+              </li>
+            )
           )}
-          {trimmedGroup && (
+          {!isV5 && trimmedGroup && (
             <li>
-              <strong>Group warning:</strong> Confirm group{" "}
+              <strong>Group warning (4.x):</strong> Confirm group{" "}
               <span className="font-mono text-white">{trimmedGroup}</span> exists in{" "}
-              <strong>Groups &amp; Config</strong> before enrolling, otherwise <span className="font-mono">wazuh-authd</span> rejects enrollment.
+              <strong>Groups &amp; Config</strong> before enrolling.
             </li>
           )}
         </ul>

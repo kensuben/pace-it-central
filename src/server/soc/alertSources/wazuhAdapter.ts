@@ -5,6 +5,8 @@ import { getWazuhIndexerConfig, isTlsVerifyDisabled, type ServiceCredentials } f
 import { isSafeAdminServiceUrl, isValidAgentId } from "../../../lib/security";
 import { decryptSecret } from "../../crypto";
 import { getPrismaClient } from "../../db/client";
+import { wcsLevelToNumeric } from "../alertStreamService";
+import { FINDINGS_INDEX } from "../indexerClient";
 
 import { severityFromLevel, type AlertFetchResult, type AlertSourceAdapter, type NormalizedAlert } from "./types";
 
@@ -34,10 +36,18 @@ function parseExcludedRuleIds(raw: string | undefined): string[] {
 
 export type IndexerTransport = (config: ServiceCredentials, body: unknown) => Promise<unknown>;
 
+function wcsLevelsForMin(minLevel: number): string[] {
+  if (minLevel >= 12) return ["critical"];
+  if (minLevel >= 10) return ["high", "critical"];
+  if (minLevel >= 7) return ["medium", "high", "critical"];
+  if (minLevel >= 5) return ["low", "medium", "high", "critical"];
+  return ["informational", "low", "medium", "high", "critical"];
+}
+
 /** node:http(s) rather than fetch so WAZUH_TLS_VERIFY=false can apply to this request only. */
 const httpTransport: IndexerTransport = (config, body) =>
   new Promise((resolve, reject) => {
-    const url = new URL(`${config.url}/wazuh-alerts-*/_search?ignore_unavailable=true&allow_no_indices=true`);
+    const url = new URL(`${config.url}/${FINDINGS_INDEX}/_search?ignore_unavailable=true&allow_no_indices=true`);
     const payload = JSON.stringify(body);
     const request = (url.protocol === "https:" ? https : http).request(
       url,
@@ -114,32 +124,50 @@ function strings(value: unknown): string[] {
 export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
   const { _id, _source } = record(hit);
   const source = record(_source);
+  const wazuh = record(source.wazuh);
+  const wcsRule = record(wazuh.rule);
+  const wcsAgent = record(wazuh.agent);
   const rule = record(source.rule);
   const agent = record(source.agent);
   const data = record(source.data);
   const eventData = record(record(data.win).eventdata);
+  const wcsSource = record(source.source);
+  const wcsDest = record(source.destination);
+  const wcsThreat = record(source.threat);
+  const wcsEvent = record(source.event);
+  const wcsFile = record(source.file);
+  const wcsLogFile = record(record(source.log).file);
+  const wcsHost = record(source.host);
 
   const externalId = str(_id, source.id);
   const occurredAt = new Date(str(source["@timestamp"], source.timestamp) ?? "");
   if (!externalId || Number.isNaN(occurredAt.getTime())) return null;
 
-  const ruleLevel = Math.max(0, Math.trunc(Number(rule.level) || 0));
+  const ruleLevel = wcsLevelToNumeric(wcsRule.level ?? rule.level);
+  const rawAgentId = str(wcsAgent.id, agent.id);
+  const hostIp = Array.isArray(wcsHost.ip) ? str(wcsHost.ip[0]) : str(wcsHost.ip);
+  const groups = [...new Set([...strings(wcsRule.groups), ...strings(rule.groups), ...strings(wcsEvent.category)])];
+  const mitreIds = [...new Set([...strings(record(wcsThreat.technique).id), ...strings(record(rule.mitre).id)])];
+  const rawJson: Record<string, unknown> =
+    typeof source.full_log !== "string" && typeof wcsEvent.original === "string"
+      ? { ...source, full_log: wcsEvent.original }
+      : source;
   return {
     externalId,
     occurredAt,
-    ruleId: str(rule.id),
+    ruleId: str(wcsRule.id, rule.id),
     ruleLevel,
-    ruleDescription: str(rule.description) ?? "No description",
-    ruleGroups: strings(rule.groups),
-    mitreIds: strings(record(rule.mitre).id),
-    agentId: isValidAgentId(agent.id) ? agent.id : null,
-    agentName: str(agent.name),
-    agentIp: str(agent.ip),
-    srcIp: str(data.srcip, data.src_ip, eventData.ipAddress),
-    dstIp: str(data.dstip, data.dest_ip, data.dst_ip),
-    filePath: str(record(source.syscheck).path, data.file),
+    ruleDescription: str(wcsRule.title, wcsRule.description, rule.description, source.message) ?? "No description",
+    ruleGroups: groups,
+    mitreIds,
+    agentId: isValidAgentId(rawAgentId) ? rawAgentId : null,
+    agentName: str(wcsAgent.name, agent.name, wcsHost.name),
+    agentIp: str(wcsAgent.ip, agent.ip, hostIp),
+    srcIp: str(wcsSource.ip, data.srcip, data.src_ip, eventData.ipAddress),
+    dstIp: str(wcsDest.ip, data.dstip, data.dest_ip, data.dst_ip),
+    filePath: str(wcsFile.path, record(source.syscheck).path, wcsLogFile.path, data.file),
     severity: severityFromLevel(ruleLevel),
-    rawJson: source,
+    rawJson,
   };
 }
 
@@ -173,8 +201,24 @@ export function createWazuhAdapter(
         if (!isSafeAdminServiceUrl(config.url)) return unavailable("Wazuh Indexer URL is not allowed.");
 
         const filter: object[] = [{ range: { "@timestamp": { gte: since.toISOString() } } }];
-        if (minLevel > 0) filter.push({ range: { "rule.level": { gte: minLevel } } });
-        const mustNot: object[] = excludedRuleIds.length > 0 ? [{ terms: { "rule.id": excludedRuleIds } }] : [];
+        if (minLevel > 0) {
+          filter.push({
+            bool: {
+              should: [
+                { range: { "rule.level": { gte: minLevel } } },
+                { terms: { "wazuh.rule.level": wcsLevelsForMin(minLevel) } },
+              ],
+              minimum_should_match: 1,
+            },
+          });
+        }
+        const mustNot: object[] =
+          excludedRuleIds.length > 0
+            ? [
+                { terms: { "rule.id": excludedRuleIds } },
+                { terms: { "wazuh.rule.id": excludedRuleIds } },
+              ]
+            : [];
         const query = { bool: { filter, ...(mustNot.length ? { must_not: mustNot } : {}) } };
 
         const startedAt = Date.now();

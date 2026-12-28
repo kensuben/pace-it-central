@@ -1,4 +1,4 @@
-import { ALERT_INDEX, indexerSearch, totalHits } from "./indexerClient";
+import { FINDINGS_INDEX, indexerSearch, totalHits } from "./indexerClient";
 import { listSocRules, MITRE_TACTIC_IDS } from "./rulesService";
 
 const STIX_URL =
@@ -88,29 +88,55 @@ export async function getMitreData(): Promise<MitreData> {
 }
 
 export async function getMitreStats(timeRange: string) {
-  const response = await indexerSearch(ALERT_INDEX, {
+  const response = await indexerSearch(FINDINGS_INDEX, {
     size: 0,
     track_total_hits: true,
     query: {
       bool: {
-        filter: [{ range: { "@timestamp": { gte: `now-${timeRange}` } } }, { exists: { field: "rule.mitre.id" } }],
+        filter: [
+          { range: { "@timestamp": { gte: `now-${timeRange}` } } },
+          {
+            bool: {
+              should: [
+                { exists: { field: "rule.mitre.id" } },
+                { exists: { field: "threat.technique.id" } },
+              ],
+              minimum_should_match: 1,
+            },
+          },
+        ],
       },
     },
     aggs: {
       tactics: { terms: { field: "rule.mitre.tactic", size: 20 } },
       techniques: { terms: { field: "rule.mitre.id", size: 200 } },
+      wcsTactics: { terms: { field: "threat.tactic.name", size: 20 } },
+      wcsTechniques: { terms: { field: "threat.technique.id", size: 200 } },
     },
   });
+  const tacticCounts = new Map<string, number>();
+  for (const b of [
+    ...(response.aggregations?.tactics?.buckets ?? []),
+    ...(response.aggregations?.wcsTactics?.buckets ?? []),
+  ]) {
+    const name = String(b.key);
+    tacticCounts.set(name, (tacticCounts.get(name) ?? 0) + b.doc_count);
+  }
+  const techniqueCounts = new Map<string, number>();
+  for (const b of [
+    ...(response.aggregations?.techniques?.buckets ?? []),
+    ...(response.aggregations?.wcsTechniques?.buckets ?? []),
+  ]) {
+    const id = String(b.key);
+    techniqueCounts.set(id, (techniqueCounts.get(id) ?? 0) + b.doc_count);
+  }
   return {
     total: totalHits(response),
-    tactics: (response.aggregations?.tactics?.buckets ?? []).map((b) => ({
-      id: MITRE_TACTIC_IDS[String(b.key)] ?? null,
-      name: String(b.key),
-      count: b.doc_count,
+    tactics: [...tacticCounts.entries()].map(([name, count]) => ({
+      id: MITRE_TACTIC_IDS[name] ?? null,
+      name,
+      count,
     })),
-    techniques: (response.aggregations?.techniques?.buckets ?? []).map((b) => ({
-      id: String(b.key),
-      count: b.doc_count,
-    })),
+    techniques: [...techniqueCounts.entries()].map(([id, count]) => ({ id, count })),
   };
 }

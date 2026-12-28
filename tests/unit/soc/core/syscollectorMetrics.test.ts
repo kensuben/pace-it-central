@@ -6,7 +6,9 @@ const wazuhFetchMock = vi.fn();
 const getWazuhManagerSettingsMock = vi.fn();
 
 vi.mock("@/server/soc/indexerClient", () => ({
-  ALERT_INDEX: "wazuh-alerts-*",
+  ALERT_INDEX: "wazuh-findings-v5-*,wazuh-alerts-*",
+  EVENTS_INDEX: "wazuh-events-v5-*,wazuh-findings-v5-*,wazuh-alerts-*",
+  INVENTORY_HARDWARE_INDEX: "wazuh-states-inventory-hardware*",
   indexerSearch: (...args: unknown[]) => indexerSearchMock(...args),
 }));
 
@@ -50,14 +52,14 @@ describe("syscollectorService metrics", () => {
     getWazuhManagerSettingsMock.mockReset().mockResolvedValue(null);
   });
 
-  it("queries all METRICS_RULE_IDS (100010-100016) and returns nested soc_metrics from critical alerts", async () => {
+  it("queries all METRICS_RULE_IDS (100010-100016) across 5.0/4.x indices and returns nested soc_metrics", async () => {
     indexerSearchMock.mockResolvedValueOnce({
       hits: {
         hits: [
           {
             _source: {
               "@timestamp": "2026-12-28T03:00:00Z",
-              agent: { id: "001" },
+              wazuh: { agent: { id: "001" } },
               data: {
                 soc_metrics: { cpu: 97.4, memory: 62.5, storage: 48 },
               },
@@ -70,13 +72,20 @@ describe("syscollectorService metrics", () => {
 
     const [metric] = await getAgentMetrics("001");
     expect(indexerSearchMock).toHaveBeenCalledWith(
-      "wazuh-alerts-*",
+      "wazuh-events-v5-*,wazuh-findings-v5-*,wazuh-alerts-*",
       expect.objectContaining({
         query: {
           bool: {
             filter: expect.arrayContaining([
-              { terms: { "rule.id": [...METRICS_RULE_IDS] } },
-              { term: { "agent.id": "001" } },
+              {
+                bool: {
+                  should: [
+                    { terms: { "rule.id": [...METRICS_RULE_IDS] } },
+                    { terms: { "wazuh.rule.id": [...METRICS_RULE_IDS] } },
+                  ],
+                  minimum_should_match: 1,
+                },
+              },
             ]),
           },
         },
@@ -94,8 +103,31 @@ describe("syscollectorService metrics", () => {
     });
   });
 
-  it("falls back to Syscollector RAM usage when Indexer has no hits", async () => {
-    indexerSearchMock.mockResolvedValueOnce({ hits: { hits: [] } });
+  it("reads Wazuh 5.0 host.memory.usage ratio (0..1) from wazuh-states-inventory-hardware*", async () => {
+    indexerSearchMock
+      .mockResolvedValueOnce({ hits: { hits: [] } })
+      .mockResolvedValueOnce({
+        hits: { hits: [{ _source: { host: { memory: { usage: 0.42 } } } }] },
+      });
+    listAgentsMock.mockResolvedValueOnce([{ id: "003", name: "v5-host", ip: "192.168.250.30" }]);
+
+    const [metric] = await getAgentMetrics("003");
+    expect(metric).toEqual({
+      agentId: "003",
+      agentName: "v5-host",
+      agentIp: "192.168.250.30",
+      cpu: null,
+      memory: 42,
+      storage: null,
+      timestamp: null,
+      source: "syscollector",
+    });
+  });
+
+  it("falls back to Manager Syscollector RAM usage when Indexer has no hits", async () => {
+    indexerSearchMock
+      .mockResolvedValueOnce({ hits: { hits: [] } })
+      .mockResolvedValueOnce({ hits: { hits: [] } });
     listAgentsMock.mockResolvedValueOnce([{ id: "002", name: "ubwsrv-02-2225", ip: "192.168.250.25" }]);
     wazuhFetchMock
       .mockResolvedValueOnce({ data: { affected_items: [{}] } })

@@ -57,19 +57,20 @@ describe("bundled Wazuh deployment stack", () => {
     expect(normalizeEol(readRepo(dst))).toBe(normalizeEol(readRepo(src)));
   });
 
-  it("pins Wazuh 4.12.0, loopback-binds API/Indexer, shares backend network, and mounts rules + TLS certs", () => {
+  it("pins Wazuh 5.0.0, loopback-binds API/Indexer, exposes 1517, uses secrets and v5 volumes", () => {
     const compose = readRepo("deploy/compose.wazuh.yaml");
-    expect(compose).toContain("wazuh/wazuh-indexer:4.12.0");
-    expect(compose).toContain("wazuh/wazuh-manager:4.12.0");
+    expect(compose).toContain("wazuh/wazuh-indexer:5.0.0");
+    expect(compose).toContain("wazuh/wazuh-manager:5.0.0");
     expect(compose).toContain('127.0.0.1:${WAZUH_INDEXER_PORT:-9200}:9200');
     expect(compose).toContain('127.0.0.1:${WAZUH_API_PORT:-55000}:55000/tcp');
+    expect(compose).toContain("${WAZUH_AGENT_BIND_ADDRESS:-0.0.0.0}:1517:1517/tcp");
+    expect(compose).toContain("target: wazuh-credentials");
     expect(compose).toContain("name: pace-digitaltwin_backend");
-    expect(compose).toContain("/wazuh-config-mount/api/configuration/ssl/server.crt:ro");
-    expect(compose).toContain("/wazuh-config-mount/api/configuration/ssl/server.key:ro");
-    expect(compose).toContain("/wazuh-config-mount/etc/decoders/soc_metrics_decoder.xml:ro");
-    expect(compose).toContain("/wazuh-config-mount/etc/rules/soc_metrics_rules.xml:ro");
-    expect(compose).toContain("/wazuh-config-mount/etc/rules/soc-custom-rules.xml:ro");
-    expect(compose).toContain("/entrypoint-scripts/10-pace-perms.sh:ro");
+    expect(compose).toContain("/etc/wazuh-manager/certs/remoted.pem:ro");
+    expect(compose).toContain("/etc/wazuh-manager/certs/apid.pem:ro");
+    expect(compose).toContain("/var/wazuh-manager/data");
+    expect(compose).toContain("wazuh_indexer_v5_data:/var/lib/wazuh-indexer");
+    expect(compose).toContain("/var/wazuh-manager/bin/wazuh-manager-control");
   });
 
   it.each([
@@ -81,29 +82,37 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).toContain("set -euo pipefail");
   });
 
-  it("streams generated Wazuh certs via tar without writable bind mount", () => {
+  it("uses Wazuh 5.0 cert tool, password policy, --reset-v4, and secrets generation", () => {
     const script = readRepo("deploy/scripts/deploy-wazuh.sh");
-    expect(script).toContain("tar -C /certificates -cf - .");
-    expect(script).toContain('tar --no-same-owner -xf - -C "${certs_dir}"');
-    expect(script).not.toContain('${certs_dir}:/certificates/');
-    expect(script).toContain("root-ca-manager.pem");
+    expect(script).toContain("wazuh-certs-tool-5.0.0.sh");
+    expect(script).toContain("validate_wazuh_v5_password");
+    expect(script).toContain("--reset-v4");
+    expect(script).toContain("--force-credentials");
+    expect(script).toContain("wazuh.manager-remoted.pem");
+    expect(script).toContain("wazuh.manager-apid.pem");
+    expect(script).toContain("indexer.env");
+    expect(script).toContain("manager.env");
+    expect(script).toContain("chown 0:101");
   });
 
-  it("sets bundled JDK path when invoking Wazuh Indexer hash.sh", () => {
-    const script = readRepo("deploy/scripts/deploy-wazuh.sh");
-    expect(script).toContain("JAVA_HOME=/usr/share/wazuh-indexer/jdk");
-    expect(script).toContain("OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk");
-    expect(script).toContain('PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"');
-    expect(script).toContain("grep -E '^[$]2[aby][$]'");
-    expect(script).not.toContain('"^\\$2[aby]\\$"');
-  });
-
-  it("configures Wazuh Indexer ISM retention policy with --apply-retention flag", () => {
+  it("configures Wazuh 5.0 ISM retention policy with --apply-retention flag", () => {
     const script = readRepo("deploy/scripts/deploy-wazuh.sh");
     expect(script).toContain('policy_id="pace-alerts-retention"');
     expect(script).toContain("--apply-retention");
     expect(script).toContain("WAZUH_RETENTION_DAYS");
+    expect(script).toContain("wazuh-events-v5-*");
+    expect(script).toContain("wazuh-findings-v5-*");
     expect(script).toContain("/_plugins/_ism/policies/");
-    expect(script).toContain("/_plugins/_ism/add/wazuh-alerts-*");
+    expect(script).toContain("/_plugins/_ism/add/");
+  });
+
+  it("ships Wazuh 5.0 Sigma YAML custom detection rules", () => {
+    const sigma = readRepo("deploy/wazuh/rules-v5/pace-sigma-rules.yml");
+    expect(sigma).toContain("attack.t1110");
+    expect(sigma).toContain("attack.t1078.003");
+    expect(sigma).toContain("attack.t1098");
+    expect(sigma).toContain("attack.t1548.003");
+    expect(sigma).toContain("level: high");
+    expect(sigma).toContain("level: critical");
   });
 });

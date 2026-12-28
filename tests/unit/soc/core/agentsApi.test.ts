@@ -6,6 +6,9 @@ const wazuhFetchMock = vi.fn();
 const wazuhFetchTextMock = vi.fn();
 const listGroupsMock = vi.fn();
 const listAgentsMock = vi.fn();
+const listEnrollmentTokensMock = vi.fn();
+const createEnrollmentTokenMock = vi.fn();
+const deleteEnrollmentTokenMock = vi.fn();
 const auditCreateMock = vi.fn();
 
 vi.mock("@/server/auth", () => ({
@@ -21,6 +24,9 @@ vi.mock("@/server/soc/wazuhClient", async (importOriginal) => {
     wazuhFetchText: (...args: unknown[]) => wazuhFetchTextMock(...args),
     listGroups: (...args: unknown[]) => listGroupsMock(...args),
     listAgents: (...args: unknown[]) => listAgentsMock(...args),
+    listEnrollmentTokens: (...args: unknown[]) => listEnrollmentTokensMock(...args),
+    createEnrollmentToken: (...args: unknown[]) => createEnrollmentTokenMock(...args),
+    deleteEnrollmentToken: (...args: unknown[]) => deleteEnrollmentTokenMock(...args),
     getWazuhManagerSettings: vi.fn().mockResolvedValue({ url: "https://wazuh.manager:55000", username: "u", password: "p" }),
   };
 });
@@ -33,6 +39,7 @@ vi.mock("@/server/db/client", () => ({
 
 import { POST as agentsPost } from "@/app/api/soc/agents/route";
 import { DELETE as groupsDelete, PUT as groupsPut } from "@/app/api/soc/agents/groups/route";
+import { DELETE as tokensDelete, POST as tokensPost } from "@/app/api/soc/agents/tokens/route";
 
 describe("Wazuh Agents & Groups API validation", () => {
   beforeEach(() => {
@@ -96,5 +103,48 @@ describe("Wazuh Agents & Groups API validation", () => {
       contentType: "application/xml",
       rawBody: xml,
     });
+  });
+
+  it("mints and revokes Wazuh 5.0 enrollment tokens with audit logging", async () => {
+    createEnrollmentTokenMock.mockResolvedValue({
+      id: "tok-1",
+      token: "eyJ2ZXIiOjF9.abc",
+      address: "192.168.250.20",
+    });
+    const postReq = new Request("http://localhost/api/soc/agents/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        address: "192.168.250.20",
+        ttl: "12h",
+        maxUses: 1,
+        description: "web servers",
+        embedCa: true,
+      }),
+    });
+    const postRes = await tokensPost(postReq);
+    expect(postRes.status).toBe(201);
+    expect(createEnrollmentTokenMock).toHaveBeenCalledWith({
+      address: "192.168.250.20",
+      ttl: "12h",
+      max_uses: 1,
+      description: "web servers",
+      embed_ca: true,
+    });
+    expect(auditCreateMock).toHaveBeenCalledTimes(1);
+
+    const badReq = new Request("http://localhost/api/soc/agents/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: "bad;id", ttl: "12h" }),
+    });
+    expect((await tokensPost(badReq)).status).toBe(400);
+
+    deleteEnrollmentTokenMock.mockResolvedValue(undefined);
+    const delReq = new Request("http://localhost/api/soc/agents/tokens?tokenId=tok-1", {
+      method: "DELETE",
+    });
+    expect((await tokensDelete(delReq)).status).toBe(200);
+    expect(deleteEnrollmentTokenMock).toHaveBeenCalledWith("tok-1");
   });
 });

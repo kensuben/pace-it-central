@@ -3,7 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { isValidAgentId } from "@/lib/security";
 
-import { ALERT_INDEX, indexerSearch } from "./indexerClient";
+import { buildAgentIdFilter } from "./alertStreamService";
+import { EVENTS_INDEX, indexerSearch, INVENTORY_HARDWARE_INDEX } from "./indexerClient";
 import {
   getWazuhManagerSettings,
   listAgents,
@@ -42,8 +43,16 @@ type MetricsHit = {
   "@timestamp"?: string;
   timestamp?: string;
   agent?: { id?: string };
+  wazuh?: { agent?: { id?: string } };
   data?: Raw & { soc_metrics?: Raw };
 };
+
+interface IndexedHardwareDoc {
+  host?: {
+    memory?: { total?: number; free?: number; usage?: number };
+    cpu?: { cores?: number; name?: string; mhz?: number };
+  };
+}
 
 function percent(value: unknown): number | null {
   const n = Number.parseFloat(String(value ?? ""));
@@ -59,21 +68,31 @@ function extractMetrics(source: MetricsHit): Values {
   };
 }
 
+function buildMetricsRuleFilter(): object {
+  const ids = [...METRICS_RULE_IDS];
+  return {
+    bool: {
+      should: [{ terms: { "rule.id": ids } }, { terms: { "wazuh.rule.id": ids } }],
+      minimum_should_match: 1,
+    },
+  };
+}
+
 async function indexerMetrics(agentId?: string): Promise<Map<string, TimedValues>> {
   const found = new Map<string, TimedValues>();
   try {
     const filter: object[] = [
-      { terms: { "rule.id": [...METRICS_RULE_IDS] } },
+      buildMetricsRuleFilter(),
       { range: { "@timestamp": { gte: "now-24h" } } },
     ];
-    if (agentId) filter.push({ term: { "agent.id": agentId } });
-    const response = await indexerSearch<MetricsHit>(ALERT_INDEX, {
+    if (agentId) filter.push(buildAgentIdFilter(agentId));
+    const response = await indexerSearch<MetricsHit>(EVENTS_INDEX, {
       size: agentId ? 1 : 500,
       sort: [{ "@timestamp": "desc" }],
       query: { bool: { filter } },
     });
     for (const { _source } of response.hits?.hits ?? []) {
-      const id = _source.agent?.id;
+      const id = _source.wazuh?.agent?.id ?? _source.agent?.id;
       if (!id || found.has(id)) continue;
       const values = extractMetrics(_source);
       const timestamp = _source["@timestamp"] ?? _source.timestamp ?? null;
@@ -94,14 +113,14 @@ export async function getAgentMetricsHistory(
   const safeRange = ALLOWED_RANGES.has(range) ? range : "1h";
   const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit) || 60));
   try {
-    const response = await indexerSearch<MetricsHit>(ALERT_INDEX, {
+    const response = await indexerSearch<MetricsHit>(EVENTS_INDEX, {
       size: safeLimit,
       sort: [{ "@timestamp": "desc" }],
       query: {
         bool: {
           filter: [
-            { terms: { "rule.id": [...METRICS_RULE_IDS] } },
-            { term: { "agent.id": agentId } },
+            buildMetricsRuleFilter(),
+            buildAgentIdFilter(agentId),
             { range: { "@timestamp": { gte: `now-${safeRange}` } } },
           ],
         },
@@ -226,7 +245,28 @@ function usedPercent(total?: number, free?: number): number | null {
   return total && free !== undefined ? percent(((total - free) / total) * 100) : null;
 }
 
+async function indexedHardwareMetrics(agentId: string): Promise<TimedValues | null> {
+  try {
+    const response = await indexerSearch<IndexedHardwareDoc>(INVENTORY_HARDWARE_INDEX, {
+      size: 1,
+      query: buildAgentIdFilter(agentId),
+    });
+    const mem = response.hits?.hits?.[0]?._source?.host?.memory;
+    if (!mem) return null;
+    const rawUsage = typeof mem.usage === "number" && Number.isFinite(mem.usage) ? mem.usage : null;
+    const normalizedUsage =
+      rawUsage !== null ? percent(rawUsage <= 1 ? rawUsage * 100 : rawUsage) : null;
+    const memory = normalizedUsage ?? usedPercent(mem.total, mem.free);
+    if (memory === null) return null;
+    return { cpu: null, memory, storage: null, timestamp: null };
+  } catch {
+    return null;
+  }
+}
+
 async function inventoryMetrics(agentId: string): Promise<TimedValues> {
+  const fromIndexerState = await indexedHardwareMetrics(agentId);
+  if (fromIndexerState) return fromIndexerState;
   const os = await firstItem<Hardware>(`/syscollector/${agentId}/os`);
   const hw = await firstItem<Hardware>(`/syscollector/${agentId}/hardware`);
   const memory =

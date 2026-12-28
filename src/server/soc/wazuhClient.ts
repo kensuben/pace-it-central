@@ -273,6 +273,17 @@ export interface WazuhGroup {
   configSum?: string;
 }
 
+export interface WazuhEnrollmentToken {
+  id: string;
+  token?: string;
+  address: string;
+  expires?: string;
+  max_uses?: number;
+  uses?: number;
+  description?: string;
+  created_at?: string;
+}
+
 export async function listAgents(query = "limit=500"): Promise<WazuhAgent[]> {
   const result = await wazuhFetch<WazuhList<WazuhAgent>>(`/agents?${query}`);
   return result.data?.affected_items ?? [];
@@ -281,4 +292,33 @@ export async function listAgents(query = "limit=500"): Promise<WazuhAgent[]> {
 export async function listGroups(query = "limit=100"): Promise<WazuhGroup[]> {
   const result = await wazuhFetch<WazuhList<WazuhGroup>>(`/groups?${query}`);
   return result.data?.affected_items ?? [];
+}
+
+export async function listEnrollmentTokens(query = "limit=100"): Promise<WazuhEnrollmentToken[]> {
+  const result = await wazuhFetch<WazuhList<WazuhEnrollmentToken>>(`/agents/enrollment-tokens?${query}`);
+  return result.data?.affected_items ?? [];
+}
+
+export async function createEnrollmentToken(payload: {
+  address: string;
+  ttl?: string;
+  max_uses?: number;
+  description?: string;
+  embed_ca?: boolean;
+}): Promise<WazuhEnrollmentToken> {
+  const result = await wazuhFetch<{
+    data?: WazuhEnrollmentToken | { affected_items?: WazuhEnrollmentToken[] };
+  }>("/agents/enrollment-tokens", {
+    method: "POST",
+    body: payload,
+  });
+  const data = result.data;
+  if (data && "token" in data && typeof data.token === "string") return data as WazuhEnrollmentToken;
+  const first = (data as { affected_items?: WazuhEnrollmentToken[] } | undefined)?.affected_items?.[0];
+  if (first) return first;
+  throw new WazuhError("HTTP_ERROR", "Wazuh Manager did not return an enrollment token.", 502);
+}
+
+export async function deleteEnrollmentToken(tokenId: string): Promise<void> {
+  await wazuhFetch(`/agents/enrollment-tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE" });
 }

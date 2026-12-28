@@ -2,13 +2,14 @@ import { z } from "zod";
 
 import { requireAuth } from "@/server/auth";
 import {
+  buildAgentIdFilter,
+  buildSeverityFilter,
   normalizeAlert,
-  SEVERITY_RANGES,
   severityFromLevel,
   type RawAlert,
   type SocAlert,
 } from "@/server/soc/alertStreamService";
-import { ALERT_INDEX, IndexerError, indexerSearch, totalHits } from "@/server/soc/indexerClient";
+import { FINDINGS_INDEX, IndexerError, indexerSearch, totalHits } from "@/server/soc/indexerClient";
 import { wazuhFetch, type WazuhList } from "@/server/soc/wazuhClient";
 
 import { agentIdSchema, handle, parseQuery, timeRangeSchema, upstream } from "../system/_shared";
@@ -27,21 +28,43 @@ type Query = z.output<typeof schema>;
 
 async function fromIndexer(q: Query) {
   const filter: object[] = [{ range: { "@timestamp": { gte: `now-${q.timeRange}`, lte: "now" } } }];
-  if (q.severity) filter.push({ range: { "rule.level": SEVERITY_RANGES[q.severity] } });
-  if (q.agentId) filter.push({ term: { "agent.id": q.agentId } });
-  if (q.ruleGroup) filter.push({ term: { "rule.groups": q.ruleGroup } });
+  if (q.severity) filter.push(buildSeverityFilter(q.severity));
+  if (q.agentId) filter.push(buildAgentIdFilter(q.agentId));
+  if (q.ruleGroup) {
+    filter.push({
+      bool: {
+        should: [
+          { term: { "rule.groups": q.ruleGroup } },
+          { term: { "wazuh.rule.groups": q.ruleGroup } },
+          { term: { "event.category": q.ruleGroup } },
+        ],
+        minimum_should_match: 1,
+      },
+    });
+  }
   const must = q.search
     ? [
         {
           multi_match: {
             query: q.search,
-            fields: ["rule.description", "full_log", "agent.name", "data.*", "location"],
+            fields: [
+              "wazuh.rule.title",
+              "wazuh.rule.description",
+              "event.original",
+              "wazuh.agent.name",
+              "message",
+              "rule.description",
+              "full_log",
+              "agent.name",
+              "data.*",
+              "location",
+            ],
             lenient: true,
           },
         },
       ]
     : [];
-  const response = await indexerSearch<RawAlert>(ALERT_INDEX, {
+  const response = await indexerSearch<RawAlert>(FINDINGS_INDEX, {
     from: (q.page - 1) * q.limit,
     size: q.limit,
     track_total_hits: true,

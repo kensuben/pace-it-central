@@ -1,98 +1,103 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isValidEnrollmentToken,
+  isValidGpgFingerprint,
+  isWazuhV5Version,
   linuxInstallCommand,
   linuxMetricsCollectorCommand,
   macosInstallCommand,
   rhelInstallCommand,
+  WAZUH_OFFICIAL_GPG_FPR,
   windowsInstallCommand,
 } from "@/app/soc/devices/enrollCommands";
 
 describe("enroll commands", () => {
-  it("wraps Ubuntu/Debian scripts in a paste-safe heredoc with preflight and verification", () => {
-    const apt = linuxInstallCommand("wazuh.example.test", "");
+  it("generates hardened Wazuh 5.0 Debian/Ubuntu scripts with TCP 1517, GPG fingerprint check, and interactive token prompt", () => {
+    const apt = linuxInstallCommand("wazuh.pace.edu.vn", "5.0.0", { agentName: "web-01" });
     expect(apt).not.toBeNull();
-    expect(apt).toContain("cat <<'PACE_WAZUH_EOF' > /tmp/pace-wazuh-install.sh");
-    expect(apt).toContain("set -euo pipefail");
-    expect(apt).toContain("ERR");
-    expect(apt).toContain("export WAZUH_MANAGER='wazuh.example.test'");
-    expect(apt).toContain("getent ahosts");
-    expect(apt).toContain("for port in 1515 1514; do");
-    expect(apt).toContain("gpg --batch --yes --dearmor -o /usr/share/keyrings/wazuh.gpg");
-    expect(apt).toContain("/var/ossec/etc/client.keys");
+    expect(apt).toContain("set -Eeuo pipefail");
+    expect(apt).toContain("umask 077");
+    expect(apt).toContain("https://packages.wazuh.com/production/5.x/apt/");
+    expect(apt).toContain("for port in 1517; do");
+    expect(apt).toContain(`WAZUH_GPG_FPR='${WAZUH_OFFICIAL_GPG_FPR}'`);
+    expect(apt).toContain("apt-mark hold wazuh-agent");
+    expect(apt).toContain("status='connected'");
+    expect(apt).toContain('read -rsp "Wazuh 5.0 enrollment token:');
+    expect(apt).toContain("WAZUH_AGENT_NAME='web-01'");
+    expect(apt).toContain("apt-get install -y wazuh-agent=5.0.0-1");
   });
 
-  it("supports optional agentName and group across OS builders", () => {
-    const apt = linuxInstallCommand("wazuh.pace.edu.vn", "4.12.0", {
+  it("embeds validated enrollment tokens across 5.0 OS builders and preserves hardened 4.x builders", () => {
+    const token = "eyJ2ZXIiOjEsImFkZHIiOiJ3YXp1aCJ9.signature_ok";
+    const apt5 = linuxInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "web-01",
-      group: "linux-servers",
+      enrollmentToken: token,
     });
-    expect(apt).toContain("export WAZUH_AGENT_NAME='web-01'");
-    expect(apt).toContain("export WAZUH_AGENT_GROUP='linux-servers'");
-    expect(apt).toContain("apt-get install -y wazuh-agent=4.12.0-1");
+    expect(apt5).toContain(`WAZUH_ENROLLMENT_TOKEN='${token}'`);
+    expect(apt5).not.toContain("read -rsp");
 
-    const rhel = rhelInstallCommand("wazuh.pace.edu.vn", "4.12.0", {
+    const rhel5 = rhelInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "db-01",
-      group: "databases",
+      enrollmentToken: token,
     });
-    expect(rhel).toContain("cat <<'PACE_WAZUH_EOF' > /tmp/pace-wazuh-install.sh");
-    expect(rhel).toContain("set -euo pipefail");
-    expect(rhel).toContain("ERR");
-    expect(rhel).toContain('"${PKG_MGR}" install -y wazuh-agent-4.12.0-1');
-    expect(rhel).toContain("export WAZUH_AGENT_NAME='db-01'");
-    expect(rhel).toContain("export WAZUH_AGENT_GROUP='databases'");
-    expect(rhel).toContain("for port in 1515 1514; do");
-    expect(rhel).toContain("/var/ossec/etc/client.keys");
+    expect(rhel5).toContain("https://packages.wazuh.com/production/5.x/yum/");
+    expect(rhel5).toContain("for port in 1517; do");
+    expect(rhel5).toContain(`WAZUH_ENROLLMENT_TOKEN='${token}'`);
 
-    const win = windowsInstallCommand("10.1.2.3", "4.9.0", {
+    const win5 = windowsInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "win-01",
-      group: "workstations",
+      enrollmentToken: token,
     });
-    expect(win).toContain("WAZUH_MANAGER=10.1.2.3");
-    expect(win).toContain("WAZUH_AGENT_NAME=win-01");
-    expect(win).toContain("WAZUH_AGENT_GROUP=workstations");
-    expect(win).toContain("WindowsBuiltInRole]::Administrator");
-    expect(win).toContain("Test-NetConnection -ComputerName '10.1.2.3' -Port $port");
-    expect(win).toContain("$proc.ExitCode -ne 0");
-    expect(win).toContain("WazuhSvc");
-    expect(win).toContain("client.keys");
+    expect(win5).toContain("https://packages.wazuh.com/production/5.x/windows/wazuh-agent-5.0.0.msi");
+    expect(win5).toContain("@(1517)");
+    expect(win5).toContain("WAZUH_ENROLLMENT_TOKEN");
 
-    const mac = macosInstallCommand("wazuh.pace.edu.vn", "4.12.0", {
+    const mac5 = macosInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "mac-01",
-      group: "laptops",
+      enrollmentToken: token,
     });
-    expect(mac).toContain("cat <<'PACE_WAZUH_EOF' > /tmp/pace-wazuh-install.sh");
-    expect(mac).toContain("set -euo pipefail");
-    expect(mac).toContain("ERR");
-    expect(mac).toContain("wazuh-agent-4.12.0-1.${ARCH}.pkg");
-    expect(mac).toContain("WAZUH_AGENT_NAME='mac-01'");
-    expect(mac).toContain("WAZUH_AGENT_GROUP='laptops'");
-    expect(mac).toContain("nc -zw 5");
-    expect(mac).toContain("/Library/Ossec/etc/client.keys");
+    expect(mac5).toContain("https://packages.wazuh.com/production/5.x/macos/wazuh-agent-5.0.0.${ARCH}.pkg");
+    expect(mac5).toContain("for port in 1517; do");
+    expect(mac5).toContain("status='connected'");
+
+    // Legacy 4.x compatibility
+    const apt4 = linuxInstallCommand("192.168.250.20", "4.14.12", {
+      agentName: "legacy-01",
+      group: "ub-server",
+    });
+    expect(apt4).toContain("https://packages.wazuh.com/4.x/apt/");
+    expect(apt4).toContain("for port in 1515 1514; do");
+    expect(apt4).toContain("WAZUH_AGENT_GROUP='ub-server'");
+    expect(apt4).toContain("apt-mark hold wazuh-agent");
   });
 
-  it("refuses shell metacharacters and incomplete input", () => {
+  it("refuses shell metacharacters, invalid fingerprints, invalid tokens, and incomplete input", () => {
     for (const host of ["", "a;rm -rf /", "$(id)", "a b", "x'y"]) {
-      expect(linuxInstallCommand(host, "")).toBeNull();
-      expect(rhelInstallCommand(host, "")).toBeNull();
-      expect(windowsInstallCommand(host, "4.12.0")).toBeNull();
-      expect(macosInstallCommand(host, "4.12.0")).toBeNull();
+      expect(linuxInstallCommand(host, "5.0.0")).toBeNull();
+      expect(rhelInstallCommand(host, "5.0.0")).toBeNull();
+      expect(windowsInstallCommand(host, "5.0.0")).toBeNull();
+      expect(macosInstallCommand(host, "5.0.0")).toBeNull();
     }
-    expect(linuxInstallCommand("host", "4.9;id")).toBeNull();
+    expect(linuxInstallCommand("host", "5.0;id")).toBeNull();
     expect(windowsInstallCommand("host", "")).toBeNull();
     expect(macosInstallCommand("host", "")).toBeNull();
-    expect(linuxInstallCommand("host", "4.12.0", { agentName: "bad;id" })).toBeNull();
-    expect(rhelInstallCommand("host", "4.12.0", { group: "$(whoami)" })).toBeNull();
-    expect(windowsInstallCommand("host", "4.12.0", { agentName: "bad;id" })).toBeNull();
-    expect(macosInstallCommand("host", "4.12.0", { group: "$(whoami)" })).toBeNull();
+    expect(linuxInstallCommand("host", "5.0.0", { agentName: "bad;id" })).toBeNull();
+    expect(rhelInstallCommand("host", "4.14.12", { group: "$(whoami)" })).toBeNull();
+    expect(linuxInstallCommand("host", "5.0.0", { enrollmentToken: "bad;rm -rf /" })).toBeNull();
+    expect(linuxInstallCommand("host", "5.0.0", { gpgFingerprint: "NOT-A-FINGERPRINT" })).toBeNull();
+    expect(isValidEnrollmentToken("short")).toBe(false);
+    expect(isValidGpgFingerprint(WAZUH_OFFICIAL_GPG_FPR)).toBe(true);
+    expect(isWazuhV5Version("5.0.0")).toBe(true);
+    expect(isWazuhV5Version("4.14.12")).toBe(false);
   });
 
-  it("provides a paste-safe PACE metrics collector script with prerequisite checks", () => {
+  it("provides a hardened paste-safe PACE metrics collector script with prerequisite checks", () => {
     const cmd = linuxMetricsCollectorCommand();
     expect(cmd).toContain("cat <<'PACE_METRICS_EOF' > /tmp/pace-metrics-collector-install.sh");
-    expect(cmd).toContain("set -euo pipefail");
-    expect(cmd).toContain("ERR");
-    expect(cmd).toContain("[ ! -d /var/ossec ] || ! id wazuh >/dev/null 2>&1");
+    expect(cmd).toContain("set -Eeuo pipefail");
+    expect(cmd).toContain("umask 077");
+    expect(cmd).toContain("[ -d /var/ossec ] && id wazuh >/dev/null 2>&1");
     expect(cmd).toContain("install -d -o root -g wazuh -m 750 /var/ossec/wodles");
     expect(cmd).toContain("metrics-collector.sh");
     expect(cmd).toContain("SOC_METRICS");

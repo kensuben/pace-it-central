@@ -2,7 +2,14 @@ import { isSafeAdminServiceUrl } from "@/lib/security";
 
 import { describeNetworkError, getIndexerSettings, serviceFetch } from "./wazuhClient";
 
-export const ALERT_INDEX = "wazuh-alerts-*";
+export const FINDINGS_INDEX = "wazuh-findings-v5-*,wazuh-alerts-*";
+export const EVENTS_INDEX = "wazuh-events-v5-*,wazuh-findings-v5-*,wazuh-alerts-*";
+export const ALERT_INDEX = FINDINGS_INDEX;
+export const INVENTORY_HARDWARE_INDEX = "wazuh-states-inventory-hardware*";
+export const INVENTORY_SYSTEM_INDEX = "wazuh-states-inventory-system*";
+export const INVENTORY_PORTS_INDEX = "wazuh-states-inventory-ports*";
+export const INVENTORY_PACKAGES_INDEX = "wazuh-states-inventory-packages*";
+export const INVENTORY_INTERFACES_INDEX = "wazuh-states-inventory-interfaces*";
 
 export class IndexerError extends Error {
   constructor(
@@ -104,7 +111,7 @@ export interface AlertIndexStat {
 }
 
 export async function getAlertIndicesStats(): Promise<AlertIndexStat[]> {
-  const rows = await indexerRequest<Record<string, string>[]>(`/_cat/indices/${ALERT_INDEX}?format=json&bytes=b`);
+  const rows = await indexerRequest<Record<string, string>[]>(`/_cat/indices/${EVENTS_INDEX}?format=json&bytes=b`);
   return rows.map((row) => ({
     index: row.index,
     docsCount: Number(row["docs.count"]) || 0,

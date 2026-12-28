@@ -1,0 +1,86 @@
+# PACE IT Central — Wazuh 5.0 Sigma-compatible detection rules.
+# Import into Wazuh 5.0 Ruleset Management (draft -> test -> custom).
+# Mirrors the legacy XML rules in infra/wazuh/soc-custom-rules.xml.
+
+---
+title: PACE SSH Brute-Force Attempt (SOC-BF-001)
+id: 7a5f3c10-5001-4d0e-9b10-000000100300
+status: stable
+description: Detects repeated SSH authentication failures indicating a possible brute-force attempt.
+author: PACE IT Central
+level: high
+logsource:
+  category: authentication
+  service: sshd
+detection:
+  selection:
+    event.outcome: failure
+    event.action:
+      - authentication
+      - logon-failed
+  condition: selection
+tags:
+  - attack.credential_access
+  - attack.t1110
+  - pace.soc_bf_001
+
+---
+title: PACE Direct Root Login (SOC-AL-001)
+id: 7a5f3c10-5001-4d0e-9b10-000000100401
+status: stable
+description: Detects a session opened directly as root. Confirm the login was authorized.
+author: PACE IT Central
+level: critical
+logsource:
+  category: authentication
+  product: linux
+detection:
+  selection:
+    event.outcome: success
+    user.name: root
+  condition: selection
+tags:
+  - attack.privilege_escalation
+  - attack.defense_evasion
+  - attack.t1078.003
+  - pace.soc_al_001
+
+---
+title: PACE Account Database Modified (SOC-FIM-001)
+id: 7a5f3c10-5001-4d0e-9b10-000000100500
+status: stable
+description: Detects modification of /etc/passwd or /etc/shadow. Compare against approved change requests.
+author: PACE IT Central
+level: critical
+logsource:
+  category: file_change
+  product: linux
+detection:
+  selection:
+    file.path:
+      - /etc/passwd
+      - /etc/shadow
+  condition: selection
+tags:
+  - attack.persistence
+  - attack.t1098
+  - pace.soc_fim_001
+
+---
+title: PACE Sudoers Modified (SOC-PE-001)
+id: 7a5f3c10-5001-4d0e-9b10-000000100502
+status: stable
+description: Detects modification of /etc/sudoers or drop-in sudoers policy files.
+author: PACE IT Central
+level: critical
+logsource:
+  category: file_change
+  product: linux
+detection:
+  selection:
+    file.path|startswith: /etc/sudoers
+  condition: selection
+tags:
+  - attack.privilege_escalation
+  - attack.t1548.003
+  - pace.soc_pe_001

@@ -29,3 +29,6 @@ next-env.d.ts
 tools/claude-orchestrator/node_modules/
 tools/claude-orchestrator/logs/
 tools/claude-orchestrator/state.json
+
+# Generated Wazuh 5.0 deployment credentials & certificates
+deploy/wazuh/credentials/*.env

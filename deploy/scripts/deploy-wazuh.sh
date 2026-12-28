@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-rotate_passwords=false
 apply_retention=false
+force_credentials=false
+reset_v4=false
 deploy_dir=""
 
 for arg in "$@"; do
   case "${arg}" in
-    --rotate-passwords) rotate_passwords=true ;;
     --apply-retention) apply_retention=true ;;
+    --force-credentials) force_credentials=true ;;
+    --reset-v4) reset_v4=true ;;
     -h|--help)
-      echo "Usage: bash deploy/scripts/deploy-wazuh.sh [DEPLOY_DIR] [--rotate-passwords] [--apply-retention]"
+      echo "Usage: bash deploy/scripts/deploy-wazuh.sh [DEPLOY_DIR] [--reset-v4] [--force-credentials] [--apply-retention]"
       exit 0
       ;;
     *) deploy_dir="${arg}" ;;
@@ -22,9 +24,10 @@ env_file="${deploy_dir}/.env"
 app_compose="${deploy_dir}/compose.prod.yaml"
 wazuh_compose="${deploy_dir}/compose.wazuh.yaml"
 certs_dir="${deploy_dir}/wazuh/certs"
-config_dir="${deploy_dir}/wazuh/config"
+creds_dir="${deploy_dir}/wazuh/credentials"
 app_certs_dir="${deploy_dir}/certs"
 network_name="pace-digitaltwin_backend"
+certs_tool_url="https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-certs-tool-5.0.0.sh"
 
 if [[ ! -f "${env_file}" ]]; then
   echo "Missing ${env_file}; copy env.example and provide production values." >&2
@@ -56,29 +59,49 @@ read_env_var() {
   printf '%s' "${value}"
 }
 
-validate_wazuh_password() {
+# Official Wazuh 5.0 password policy:
+# 12-64 characters from A-Z a-z 0-9 . , _ + : @ % ^ = ~ -
+# with at least one lowercase, uppercase, digit, and allowed symbol.
+validate_wazuh_v5_password() {
   local label="$1"
   local pw="$2"
   if [[ -z "${pw}" ]]; then
     echo "Missing ${label} in ${env_file}." >&2
     exit 1
   fi
-  if (( ${#pw} < 8 || ${#pw} > 64 )) \
-    || [[ ! "${pw}" =~ [A-Z] ]] \
+  if [[ "${pw}" =~ [^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,_+:@%^=~-] ]]; then
+    echo "${label} contains characters disallowed by Wazuh 5.0 (e.g. '!' or '#')." >&2
+    echo "Allowed characters: A-Z a-z 0-9 . , _ + : @ % ^ = ~ - (example: 'PaceSoc@2026._+')." >&2
+    exit 1
+  fi
+  if (( ${#pw} < 12 || ${#pw} > 64 )) \
     || [[ ! "${pw}" =~ [a-z] ]] \
+    || [[ ! "${pw}" =~ [A-Z] ]] \
     || [[ ! "${pw}" =~ [0-9] ]] \
-    || [[ ! "${pw}" =~ [^A-Za-z0-9] ]]; then
-    echo "${label} must be 8-64 characters and include uppercase, lowercase, a digit, and a symbol (e.g. 'PaceSoc@2026!#')." >&2
+    || [[ ! "${pw}" =~ [.,_+:@%^=~-] ]]; then
+    echo "${label} must be 12-64 chars with uppercase, lowercase, digit, and a symbol from .,_+:@%^=~- (example: 'PaceSoc@2026._+')." >&2
     exit 1
   fi
 }
 
-wazuh_indexer_image="$(read_env_var WAZUH_INDEXER_IMAGE)"
-wazuh_indexer_image="${wazuh_indexer_image:-wazuh/wazuh-indexer:4.12.0}"
-wazuh_certs_image="$(read_env_var WAZUH_CERTS_IMAGE)"
-wazuh_certs_image="${wazuh_certs_image:-wazuh/wazuh-certs-generator:0.0.2}"
+generate_v5_password() {
+  local pw=""
+  until [[ ${#pw} -eq 32 ]] \
+    && [[ "${pw}" =~ [a-z] ]] \
+    && [[ "${pw}" =~ [A-Z] ]] \
+    && [[ "${pw}" =~ [0-9] ]] \
+    && [[ "${pw}" =~ [.,_+:@%^=~-] ]]; do
+    pw="$(LC_ALL=C tr -dc 'A-Za-z0-9.,_+:@%^=~-' < /dev/urandom 2>/dev/null | head -c 32 || true)"
+  done
+  printf '%s' "${pw}"
+}
+
+wazuh_api_user="$(read_env_var WAZUH_API_USER)"
+wazuh_api_user="${wazuh_api_user:-wazuh}"
 wazuh_api_password="$(read_env_var WAZUH_API_PASSWORD)"
 wazuh_indexer_password="$(read_env_var WAZUH_INDEXER_PASSWORD)"
+wazuh_manager_host="$(read_env_var WAZUH_MANAGER_HOST)"
+wazuh_extra_sans="$(read_env_var WAZUH_MANAGER_EXTRA_SANS)"
 node_extra_ca_certs="$(read_env_var NODE_EXTRA_CA_CERTS)"
 wazuh_retention_days="$(read_env_var WAZUH_RETENTION_DAYS)"
 wazuh_retention_days="${wazuh_retention_days:-30}"
@@ -94,7 +117,7 @@ apply_ism_retention_policy() {
   policy_json="$(cat <<EOF
 {
   "policy": {
-    "description": "PACE IT Central alerts retention policy (${wazuh_retention_days} days)",
+    "description": "PACE IT Central Wazuh 5.0 events/findings retention policy (${wazuh_retention_days} days)",
     "default_state": "hot",
     "states": [
       {
@@ -121,7 +144,7 @@ apply_ism_retention_policy() {
     ],
     "ism_template": [
       {
-        "index_patterns": ["wazuh-alerts-*"],
+        "index_patterns": ["wazuh-events-v5-*", "wazuh-findings-v5-*", "wazuh-alerts-*"],
         "priority": 100
       }
     ]
@@ -132,7 +155,7 @@ EOF
   echo "Applying Wazuh Indexer ISM retention policy '${policy_id}' (${wazuh_retention_days}d)..."
   local existing status body seq_no primary_term url
   existing="$(docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -w "\n%{http_code}" "https://wazuh.indexer:9200/_plugins/_ism/policies/'"${policy_id}"'"')"
+    sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -w "\n%{http_code}" "https://wazuh.indexer:9200/_plugins/_ism/policies/'"${policy_id}"'"')"
   status="$(printf '%s\n' "${existing}" | tail -n 1)"
   body="$(printf '%s\n' "${existing}" | sed '$d')"
 
@@ -153,7 +176,7 @@ EOF
 
   local put_res put_status put_body
   put_res="$(printf '%s' "${policy_json}" | docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -X PUT -H "Content-Type: application/json" --data-binary @- -w "\n%{http_code}" "'"${url}"'"')"
+    sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -X PUT -H "Content-Type: application/json" --data-binary @- -w "\n%{http_code}" "'"${url}"'"')"
   put_status="$(printf '%s\n' "${put_res}" | tail -n 1)"
   put_body="$(printf '%s\n' "${put_res}" | sed '$d')"
   if [[ "${put_status}" != "200" && "${put_status}" != "201" ]]; then
@@ -161,9 +184,11 @@ EOF
     return 1
   fi
 
-  # Attach to existing wazuh-alerts-* indices (non-fatal if none exist or already managed).
-  docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -X POST -H "Content-Type: application/json" -d "{\"policy_id\":\"'"${policy_id}"'\"}" "https://wazuh.indexer:9200/_plugins/_ism/add/wazuh-alerts-*"' >/dev/null || true
+  # Attach to existing Wazuh 5.0 and legacy 4.x alert/event indices (non-fatal if absent or already managed).
+  for pattern in "wazuh-events-v5-*" "wazuh-findings-v5-*" "wazuh-alerts-*"; do
+    docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
+      sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -X POST -H "Content-Type: application/json" -d "{\"policy_id\":\"'"${policy_id}"'\"}" "https://wazuh.indexer:9200/_plugins/_ism/add/'"${pattern}"'"' >/dev/null || true
+  done
   echo "ISM retention policy '${policy_id}' (${wazuh_retention_days} days) applied."
 }
 
@@ -172,10 +197,14 @@ if [[ "${apply_retention}" == "true" ]]; then
   exit 0
 fi
 
-validate_wazuh_password "WAZUH_API_PASSWORD" "${wazuh_api_password}"
-validate_wazuh_password "WAZUH_INDEXER_PASSWORD" "${wazuh_indexer_password}"
+validate_wazuh_v5_password "WAZUH_API_PASSWORD" "${wazuh_api_password}"
+validate_wazuh_v5_password "WAZUH_INDEXER_PASSWORD" "${wazuh_indexer_password}"
 
-# 1. Host prerequisite: vm.max_map_count >= 262144 for OpenSearch / Wazuh Indexer.
+if [[ "${wazuh_api_user}" == "wazuh-wui" ]]; then
+  echo "Warning: WAZUH_API_USER is 'wazuh-wui'. In Wazuh 5.0, set WAZUH_API_USER=wazuh in ${env_file} for superuser API access and enrollment token minting." >&2
+fi
+
+# 1. Host prerequisite: vm.max_map_count >= 262144 for OpenSearch 3 / Wazuh Indexer 5.0.
 current_map_count="$(sysctl -n vm.max_map_count 2>/dev/null || echo 0)"
 if (( current_map_count < 262144 )); then
   if [[ "${EUID}" -eq 0 ]]; then
@@ -189,11 +218,11 @@ if (( current_map_count < 262144 )); then
   fi
 fi
 
-# 2. RAM advisory check.
+# 2. RAM advisory check (Wazuh 5.0 recommends >= 8 GB total RAM).
 if [[ -r /proc/meminfo ]]; then
   total_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
-  if [[ -n "${total_kb}" ]] && (( total_kb < 4194304 )); then
-    echo "Warning: host has less than 4 GB RAM ($(( total_kb / 1024 )) MB). Wazuh Indexer + Manager may OOM under load." >&2
+  if [[ -n "${total_kb}" ]] && (( total_kb < 6291456 )); then
+    echo "Warning: host has less than 6 GB RAM ($(( total_kb / 1024 )) MB). Wazuh 5.0 Indexer + Manager recommend 8 GB RAM." >&2
   fi
 fi
 
@@ -203,122 +232,162 @@ if ! docker network inspect "${network_name}" >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "${certs_dir}" "${config_dir}" "${app_certs_dir}"
-
-# 4. Generate TLS certificates once if not already present.
-# Generate inside the container's own filesystem and stream out via tar so this
-# works under standard Docker, userns-remap, rootless Docker, Snap, and LXC.
-if [[ ! -f "${certs_dir}/root-ca.pem" || ! -f "${certs_dir}/wazuh.manager.pem" || ! -f "${certs_dir}/wazuh.indexer.pem" ]]; then
-  echo "Generating Wazuh TLS certificates..."
-  docker run --rm --user 0:0 --entrypoint bash \
-    -v "${config_dir}/certs.yml:/config/certs.yml:ro" \
-    "${wazuh_certs_image}" -c \
-    'set -euo pipefail; mkdir -p /certificates; /entrypoint.sh >&2; chmod 755 /certificates; chmod 644 /certificates/*; tar -C /certificates -cf - .' \
-    | tar --no-same-owner -xf - -C "${certs_dir}"
-  chmod 755 "${certs_dir}"
-  if [[ -f "${certs_dir}/.gitignore" ]]; then
-    chmod 644 "${certs_dir}/.gitignore"
+# 4. Optional clean cutover from Wazuh 4.x stack.
+if [[ "${reset_v4}" == "true" ]]; then
+  echo "Stopping existing pace-wazuh containers before clean 5.0.0 initialization..."
+  docker compose --env-file "${env_file}" -f "${wazuh_compose}" down --remove-orphans || true
+  if [[ -d "${certs_dir}" && ! -f "${certs_dir}/wazuh.manager-remoted.pem" ]]; then
+    backup_dir="${deploy_dir}/wazuh/certs-v4-backup-$(date +%Y%m%d%H%M%S)"
+    echo "Backing up legacy 4.x certs to ${backup_dir}..."
+    mv "${certs_dir}" "${backup_dir}"
   fi
+fi
+
+mkdir -p "${certs_dir}" "${creds_dir}" "${app_certs_dir}"
+
+# 5. Generate Wazuh 5.0 TLS certificates (including remoted & apid pairs with agent SANs).
+if [[ ! -f "${certs_dir}/root-ca.pem" \
+  || ! -f "${certs_dir}/wazuh.indexer.pem" \
+  || ! -f "${certs_dir}/wazuh.manager-remoted.pem" \
+  || ! -f "${certs_dir}/wazuh.manager-apid.pem" ]]; then
+  echo "Generating Wazuh 5.0.0 TLS certificates..."
+  work_dir="$(mktemp -d)"
+  trap 'rm -rf -- "${work_dir}"' EXIT
+
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    "${certs_tool_url}" -o "${work_dir}/wazuh-certs-tool.sh"
+  chmod 700 "${work_dir}/wazuh-certs-tool.sh"
+
+  declare -a extra_hosts=()
+  if [[ -n "${wazuh_manager_host}" ]]; then
+    extra_hosts+=("${wazuh_manager_host}")
+  fi
+  if [[ -n "${wazuh_extra_sans}" ]]; then
+    IFS=',' read -r -a san_parts <<< "${wazuh_extra_sans}"
+    for item in "${san_parts[@]}"; do
+      item="$(printf '%s' "${item}" | tr -d '[:space:]')"
+      [[ -n "${item}" ]] && extra_hosts+=("${item}")
+    done
+  fi
+
+  declare -a ip_sans=()
+  declare -a dns_sans=("wazuh.manager")
+  declare -a agent_san_args=()
+  for entry in "${extra_hosts[@]}"; do
+    if [[ "${entry}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      ip_sans+=("${entry}")
+    elif [[ "${entry}" != "wazuh.manager" ]]; then
+      dns_sans+=("${entry}")
+    fi
+    agent_san_args+=(--agent-san "${entry}")
+  done
+
+  {
+    echo "nodes:"
+    echo "  indexer:"
+    echo "    - name: wazuh.indexer"
+    echo '      dns: "wazuh.indexer"'
+    echo "  manager:"
+    echo "    - name: wazuh.manager"
+    if (( ${#ip_sans[@]} > 0 )); then
+      echo "      ip:"
+      for ip in "${ip_sans[@]}"; do
+        echo "        - \"${ip}\""
+      done
+    fi
+    echo "      dns:"
+    for dns in "${dns_sans[@]}"; do
+      echo "        - \"${dns}\""
+    done
+  } > "${work_dir}/config.yml"
+
+  (
+    cd "${work_dir}"
+    bash ./wazuh-certs-tool.sh -A "${agent_san_args[@]}" --api-san wazuh.manager --api-san 127.0.0.1
+  )
+
   for required_cert in \
     root-ca.pem \
-    root-ca-manager.pem \
     wazuh.indexer.pem \
     wazuh.indexer-key.pem \
-    wazuh.manager.pem \
-    wazuh.manager-key.pem \
     admin.pem \
-    admin-key.pem; do
-    if [[ ! -f "${certs_dir}/${required_cert}" ]]; then
-      echo "Missing expected generated certificate: ${certs_dir}/${required_cert}" >&2
+    admin-key.pem \
+    wazuh.manager-remoted.pem \
+    wazuh.manager-remoted-key.pem \
+    wazuh.manager-apid.pem \
+    wazuh.manager-apid-key.pem; do
+    if [[ ! -f "${work_dir}/wazuh-certificates/${required_cert}" ]]; then
+      echo "Missing expected generated v5 certificate: ${required_cert}" >&2
       exit 1
     fi
+    cp "${work_dir}/wazuh-certificates/${required_cert}" "${certs_dir}/${required_cert}"
   done
-  # CA private keys are never mounted into containers.
-  for ca_key in "${certs_dir}/root-ca.key" "${certs_dir}/root-ca-manager.key"; do
-    if [[ -f "${ca_key}" ]]; then
-      chmod 600 "${ca_key}"
-    fi
-  done
-  # Keep bind-mounted certs/keys readable across standard and userns-remapped UIDs.
-  # wazuh.manager's 10-pace-perms.sh locks the copied server.key inside its volume to 600.
-  chmod 644 \
-    "${certs_dir}/root-ca.pem" \
-    "${certs_dir}/root-ca-manager.pem" \
-    "${certs_dir}/wazuh.indexer.pem" \
-    "${certs_dir}/wazuh.indexer-key.pem" \
-    "${certs_dir}/wazuh.manager.pem" \
-    "${certs_dir}/wazuh.manager-key.pem" \
-    "${certs_dir}/admin.pem" \
-    "${certs_dir}/admin-key.pem"
-fi
 
-# 5. Export root CA for PACE IT Central (NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem).
-install -m 644 "${certs_dir}/root-ca.pem" "${app_certs_dir}/internal-ca.pem"
-
-# 6. Generate internal_users.yml with real bcrypt hashes (never leaves demo passwords).
-internal_users_file="${config_dir}/internal_users.yml"
-if [[ ! -f "${internal_users_file}" || "${rotate_passwords}" == "true" ]]; then
-  echo "Generating bcrypt password hashes for Wazuh Indexer..."
-  docker pull "${wazuh_indexer_image}" >/dev/null
-  hash_password() {
-    local pw="$1"
-    local output hash
-    output="$(docker run --rm --entrypoint bash \
-      -e "PW=${pw}" \
-      -e "JAVA_HOME=/usr/share/wazuh-indexer/jdk" \
-      -e "OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk" \
-      -e "OPENSEARCH_JAVA_OPTS=-Xms256m -Xmx256m" \
-      "${wazuh_indexer_image}" -c \
-      'export PATH="/usr/share/wazuh-indexer/jdk/bin:${PATH}"; /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$PW"' 2>&1 || true)"
-    hash="$(printf '%s\n' "${output}" | tr -d '\r' | grep -E '^[$]2[aby][$]' | tail -n 1 || true)"
-    if [[ -z "${hash}" ]]; then
-      echo "hash.sh output:" >&2
-      printf '%s\n' "${output}" >&2
-    fi
-    printf '%s' "${hash}"
-  }
-  admin_hash="$(hash_password "${wazuh_indexer_password}")"
-  kibana_pw="$(openssl rand -base64 24 | tr -d '\r\n')Aa1!"
-  kibana_hash="$(hash_password "${kibana_pw}")"
-
-  if [[ "${admin_hash}" != \$2* || "${kibana_hash}" != \$2* ]]; then
-    echo "Failed to generate valid bcrypt hashes from ${wazuh_indexer_image}." >&2
-    exit 1
+  if [[ -f "${work_dir}/wazuh-certificates/root-ca.key" ]]; then
+    cp "${work_dir}/wazuh-certificates/root-ca.key" "${certs_dir}/root-ca.key"
+    chmod 600 "${certs_dir}/root-ca.key"
   fi
 
-  cat > "${internal_users_file}" <<EOF
----
-_meta:
-  type: "internalusers"
-  config_version: 2
-
-admin:
-  hash: "${admin_hash}"
-  reserved: true
-  backend_roles:
-  - "admin"
-  description: "PACE Wazuh Indexer admin user"
-
-kibanaserver:
-  hash: "${kibana_hash}"
-  reserved: true
-  description: "Internal service account (unused when Dashboard is not deployed)"
-EOF
-  chmod 644 "${internal_users_file}"
+  # Apply official Wazuh 5.0 ownership & permissions (0:101 mode 640 for nodes; 0:0 mode 600 for admin).
+  if [[ "${EUID}" -eq 0 ]]; then
+    chown 0:101 \
+      "${certs_dir}/root-ca.pem" \
+      "${certs_dir}/wazuh.indexer.pem" \
+      "${certs_dir}/wazuh.indexer-key.pem" \
+      "${certs_dir}/wazuh.manager-remoted.pem" \
+      "${certs_dir}/wazuh.manager-remoted-key.pem" \
+      "${certs_dir}/wazuh.manager-apid.pem" \
+      "${certs_dir}/wazuh.manager-apid-key.pem"
+    chown 0:0 "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
+  fi
+  chmod 640 \
+    "${certs_dir}/root-ca.pem" \
+    "${certs_dir}/wazuh.indexer.pem" \
+    "${certs_dir}/wazuh.indexer-key.pem" \
+    "${certs_dir}/wazuh.manager-remoted.pem" \
+    "${certs_dir}/wazuh.manager-remoted-key.pem" \
+    "${certs_dir}/wazuh.manager-apid.pem" \
+    "${certs_dir}/wazuh.manager-apid-key.pem"
+  chmod 600 "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
 fi
 
-# 7. Pull and start Wazuh stack, waiting until both Indexer and Manager report healthy.
-docker compose --env-file "${env_file}" -f "${wazuh_compose}" pull
-docker compose --env-file "${env_file}" -f "${wazuh_compose}" up -d --wait --wait-timeout 240
+# 6. Export root CA for PACE IT Central (NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem).
+install -m 644 "${certs_dir}/root-ca.pem" "${app_certs_dir}/internal-ca.pem"
 
-# 7b. Apply ISM retention policy for wazuh-alerts-* indices.
+# 7. Create Wazuh 5.0 Docker secret credential files once (never overwritten unless --force-credentials).
+indexer_creds_file="${creds_dir}/indexer.env"
+manager_creds_file="${creds_dir}/manager.env"
+if [[ ! -f "${indexer_creds_file}" || ! -f "${manager_creds_file}" || "${force_credentials}" == "true" ]]; then
+  echo "Writing Wazuh 5.0.0 credential secret files..."
+  umask 077
+  chmod 700 "${creds_dir}"
+  kibana_pw="$(generate_v5_password)"
+  manager_indexer_pw="$(generate_v5_password)"
+  wui_pw="$(generate_v5_password)"
+
+  cat > "${indexer_creds_file}" <<EOF
+WAZUH_INDEXER_ADMIN_PASSWORD=${wazuh_indexer_password}
+WAZUH_INDEXER_KIBANASERVER_PASSWORD=${kibana_pw}
+WAZUH_INDEXER_MANAGER_PASSWORD=${manager_indexer_pw}
+EOF
+
+  cat > "${manager_creds_file}" <<EOF
+WAZUH_INDEXER_MANAGER_PASSWORD=${manager_indexer_pw}
+WAZUH_MANAGER_API_PASSWORD=${wazuh_api_password}
+WAZUH_MANAGER_WUI_PASSWORD=${wui_pw}
+EOF
+
+  chmod 600 "${indexer_creds_file}" "${manager_creds_file}"
+fi
+
+# 8. Pull and start Wazuh 5.0.0 stack, waiting until both Indexer and Manager report healthy.
+docker compose --env-file "${env_file}" -f "${wazuh_compose}" pull
+docker compose --env-file "${env_file}" -f "${wazuh_compose}" up -d --wait --wait-timeout 300
+
+# 9. Apply ISM retention policy for Wazuh 5.0 events/findings indices.
 apply_ism_retention_policy
 
-# 8. Validate bundled custom decoder & rules inside wazuh.manager.
-echo "Validating Wazuh custom rules with wazuh-analysisd -t..."
-docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.manager /var/ossec/bin/wazuh-analysisd -t
-
-# 9. Recreate app & soc-triage-worker so they pick up /certs/internal-ca.pem and .env Wazuh settings.
+# 10. Recreate app & soc-triage-worker so they pick up /certs/internal-ca.pem and .env Wazuh settings.
 if [[ -f "${app_compose}" ]] && docker compose --env-file "${env_file}" -f "${app_compose}" ps --status running --services | grep -qx "app"; then
   if [[ -z "${node_extra_ca_certs}" ]]; then
     echo "Note: set NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem in ${env_file} for strict TLS verification." >&2
@@ -327,4 +396,5 @@ if [[ -f "${app_compose}" ]] && docker compose --env-file "${env_file}" -f "${ap
 fi
 
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" ps
-echo "Wazuh Manager (https://wazuh.manager:55000) and Indexer (https://wazuh.indexer:9200) are ready."
+echo "Wazuh 5.0.0 Manager (https://wazuh.manager:55000, agent port 1517/TCP) and Indexer (https://wazuh.indexer:9200) are ready."
+echo "Import custom Sigma rules from deploy/wazuh/rules-v5/pace-sigma-rules.yml via Ruleset Management."

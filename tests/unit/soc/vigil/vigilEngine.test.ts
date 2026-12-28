@@ -331,9 +331,20 @@ describe("wazuh adapter", () => {
           bool: {
             filter: [
               { range: { "@timestamp": { gte: "2025-12-31T00:00:00.000Z" } } },
-              { range: { "rule.level": { gte: 5 } } },
+              {
+                bool: {
+                  should: [
+                    { range: { "rule.level": { gte: 5 } } },
+                    { terms: { "wazuh.rule.level": ["low", "medium", "high", "critical"] } },
+                  ],
+                  minimum_should_match: 1,
+                },
+              },
             ],
-            must_not: [{ terms: { "rule.id": ["100010"] } }],
+            must_not: [
+              { terms: { "rule.id": ["100010"] } },
+              { terms: { "wazuh.rule.id": ["100010"] } },
+            ],
           },
         },
       }),
@@ -345,6 +356,45 @@ describe("wazuh adapter", () => {
       filePath: "/etc/passwd",
       srcIp: "203.0.113.5",
       mitreIds: ["T1098"],
+    });
+  });
+
+  it("normalizes Wazuh 5.0 WCS findings", async () => {
+    const transport = vi.fn().mockResolvedValue({
+      hits: {
+        hits: [
+          {
+            _id: "w5-1",
+            _source: {
+              "@timestamp": "2026-12-28T05:00:00Z",
+              wazuh: {
+                rule: { id: "pace-bf-001", level: "critical", title: "SSH brute force", groups: ["auth"] },
+                agent: { id: "001", name: "ubwsrv-01", ip: "192.168.250.24" },
+              },
+              threat: { technique: { id: ["T1110"] } },
+              source: { ip: "198.51.100.42" },
+              event: { original: "Failed password for root" },
+            },
+          },
+        ],
+      },
+    });
+    const adapter = createWazuhAdapter({
+      transport,
+      loadConfig: async () => ({ url: "https://indexer.test:9200", username: "u", password: "p" }),
+    });
+    const result = await adapter.fetchRecentAlerts(new Date("2026-12-28T00:00:00Z"));
+    expect(result.alerts[0]).toMatchObject({
+      externalId: "w5-1",
+      ruleId: "pace-bf-001",
+      ruleLevel: 15,
+      ruleDescription: "SSH brute force",
+      severity: "CRITICAL",
+      agentId: "001",
+      agentName: "ubwsrv-01",
+      srcIp: "198.51.100.42",
+      mitreIds: ["T1110"],
+      rawJson: expect.objectContaining({ full_log: "Failed password for root" }),
     });
   });
 
@@ -364,9 +414,20 @@ describe("wazuh adapter", () => {
           bool: {
             filter: [
               { range: { "@timestamp": { gte: "2025-12-31T00:00:00.000Z" } } },
-              { range: { "rule.level": { gte: 8 } } },
+              {
+                bool: {
+                  should: [
+                    { range: { "rule.level": { gte: 8 } } },
+                    { terms: { "wazuh.rule.level": ["medium", "high", "critical"] } },
+                  ],
+                  minimum_should_match: 1,
+                },
+              },
             ],
-            must_not: [{ terms: { "rule.id": ["100010", "5716"] } }],
+            must_not: [
+              { terms: { "rule.id": ["100010", "5716"] } },
+              { terms: { "wazuh.rule.id": ["100010", "5716"] } },
+            ],
           },
         },
       }),
