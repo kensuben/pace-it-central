@@ -92,7 +92,10 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).toContain("wazuh.manager-apid.pem");
     expect(script).toContain("indexer.env");
     expect(script).toContain("manager.env");
-    expect(script).toContain("chown 0:101");
+    expect(script).toContain("/proc/self/uid_map");
+    expect(script).toContain("/proc/self/gid_map");
+    expect(script).toContain('chown "${host_root_uid}:${host_wazuh_gid}"');
+    expect(script).toContain('chown "${host_root_uid}:${host_root_gid}"');
   });
 
   it("configures Wazuh 5.0 ISM retention policy with --apply-retention flag", () => {

@@ -96,6 +96,8 @@ generate_v5_password() {
   printf '%s' "${pw}"
 }
 
+wazuh_indexer_image="$(read_env_var WAZUH_INDEXER_IMAGE)"
+wazuh_indexer_image="${wazuh_indexer_image:-wazuh/wazuh-indexer:5.0.0}"
 wazuh_api_user="$(read_env_var WAZUH_API_USER)"
 wazuh_api_user="${wazuh_api_user:-wazuh}"
 wazuh_api_password="$(read_env_var WAZUH_API_PASSWORD)"
@@ -327,28 +329,6 @@ if [[ ! -f "${certs_dir}/root-ca.pem" \
     cp "${work_dir}/wazuh-certificates/root-ca.key" "${certs_dir}/root-ca.key"
     chmod 600 "${certs_dir}/root-ca.key"
   fi
-
-  # Apply official Wazuh 5.0 ownership & permissions (0:101 mode 640 for nodes; 0:0 mode 600 for admin).
-  if [[ "${EUID}" -eq 0 ]]; then
-    chown 0:101 \
-      "${certs_dir}/root-ca.pem" \
-      "${certs_dir}/wazuh.indexer.pem" \
-      "${certs_dir}/wazuh.indexer-key.pem" \
-      "${certs_dir}/wazuh.manager-remoted.pem" \
-      "${certs_dir}/wazuh.manager-remoted-key.pem" \
-      "${certs_dir}/wazuh.manager-apid.pem" \
-      "${certs_dir}/wazuh.manager-apid-key.pem"
-    chown 0:0 "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
-  fi
-  chmod 640 \
-    "${certs_dir}/root-ca.pem" \
-    "${certs_dir}/wazuh.indexer.pem" \
-    "${certs_dir}/wazuh.indexer-key.pem" \
-    "${certs_dir}/wazuh.manager-remoted.pem" \
-    "${certs_dir}/wazuh.manager-remoted-key.pem" \
-    "${certs_dir}/wazuh.manager-apid.pem" \
-    "${certs_dir}/wazuh.manager-apid-key.pem"
-  chmod 600 "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
 fi
 
 # 6. Export root CA for PACE IT Central (NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem).
@@ -380,8 +360,49 @@ EOF
   chmod 600 "${indexer_creds_file}" "${manager_creds_file}"
 fi
 
-# 8. Pull and start Wazuh 5.0.0 stack, waiting until both Indexer and Manager report healthy.
+# 8. Pull Wazuh 5.0.0 images first so UID/GID mapping can be detected safely.
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" pull
+
+map_container_id() {
+  local map_file="$1" target="$2"
+  docker run --rm --entrypoint sh "${wazuh_indexer_image}" -c \
+    "awk -v t=${target} 't >= \$1 && t < (\$1 + \$3) { print \$2 + (t - \$1); exit }' ${map_file}" 2>/dev/null | tr -d '\r\n' || true
+}
+
+host_root_uid="$(map_container_id /proc/self/uid_map 0)"
+host_root_gid="$(map_container_id /proc/self/gid_map 0)"
+host_wazuh_gid="$(map_container_id /proc/self/gid_map 101)"
+[[ "${host_root_uid}" =~ ^[0-9]+$ ]] || host_root_uid=0
+[[ "${host_root_gid}" =~ ^[0-9]+$ ]] || host_root_gid=0
+[[ "${host_wazuh_gid}" =~ ^[0-9]+$ ]] || host_wazuh_gid=101
+echo "Docker UID/GID mapping: container 0:0 -> host ${host_root_uid}:${host_root_gid}, container gid 101 -> host ${host_wazuh_gid}"
+
+# Apply Wazuh 5.0 ownership & permissions on every run so re-runs repair userns-remapped hosts too.
+if [[ "${EUID}" -eq 0 ]]; then
+  chown "${host_root_uid}:${host_wazuh_gid}" \
+    "${certs_dir}/root-ca.pem" \
+    "${certs_dir}/wazuh.indexer.pem" \
+    "${certs_dir}/wazuh.indexer-key.pem" \
+    "${certs_dir}/wazuh.manager-remoted.pem" \
+    "${certs_dir}/wazuh.manager-remoted-key.pem" \
+    "${certs_dir}/wazuh.manager-apid.pem" \
+    "${certs_dir}/wazuh.manager-apid-key.pem"
+  chown "${host_root_uid}:${host_root_gid}" "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
+  chown "${host_root_uid}:${host_root_gid}" "${creds_dir}" "${indexer_creds_file}" "${manager_creds_file}"
+fi
+chmod 640 \
+  "${certs_dir}/root-ca.pem" \
+  "${certs_dir}/wazuh.indexer.pem" \
+  "${certs_dir}/wazuh.indexer-key.pem" \
+  "${certs_dir}/wazuh.manager-remoted.pem" \
+  "${certs_dir}/wazuh.manager-remoted-key.pem" \
+  "${certs_dir}/wazuh.manager-apid.pem" \
+  "${certs_dir}/wazuh.manager-apid-key.pem"
+chmod 600 "${certs_dir}/admin.pem" "${certs_dir}/admin-key.pem"
+chmod 700 "${creds_dir}"
+chmod 600 "${indexer_creds_file}" "${manager_creds_file}"
+
+# 8b. Start Wazuh 5.0.0 stack, waiting until both Indexer and Manager report healthy.
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" up -d --wait --wait-timeout 300
 
 # 9. Apply ISM retention policy for Wazuh 5.0 events/findings indices.
