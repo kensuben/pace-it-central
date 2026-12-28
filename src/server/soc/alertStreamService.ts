@@ -124,3 +124,32 @@ export async function fetchRecentAlerts(size = 50): Promise<{ alerts: SocAlert[]
   });
   return { alerts: (response.hits?.hits ?? []).map(normalizeAlert), total: totalHits(response) };
 }
+
+type RecentAlertsPayload = { alerts: SocAlert[]; total: number };
+const recentAlertsCache = new Map<number, { expiresAt: number; data: RecentAlertsPayload }>();
+const recentAlertsInFlight = new Map<number, Promise<RecentAlertsPayload>>();
+
+export function resetRecentAlertsCache(): void {
+  recentAlertsCache.clear();
+  recentAlertsInFlight.clear();
+}
+
+/** Single-flight TTL cache so concurrent SSE streams share one OpenSearch query. */
+export async function getCachedRecentAlerts(ttlMs = 4500, size = 50): Promise<RecentAlertsPayload> {
+  const cached = recentAlertsCache.get(size);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+
+  const existing = recentAlertsInFlight.get(size);
+  if (existing) return existing;
+
+  const promise = fetchRecentAlerts(size)
+    .then((data) => {
+      recentAlertsCache.set(size, { expiresAt: Date.now() + ttlMs, data });
+      return data;
+    })
+    .finally(() => {
+      recentAlertsInFlight.delete(size);
+    });
+  recentAlertsInFlight.set(size, promise);
+  return promise;
+}

@@ -12,6 +12,25 @@ const PAGE_SIZE = 500;
 const MAX_PAGES = 10;
 /** Re-read a little history so late-indexed documents are not missed; ingestion dedupes. */
 const INDEX_LAG_MS = 2 * 60 * 1000;
+export const DEFAULT_MIN_LEVEL = 5;
+export const DEFAULT_EXCLUDED_RULE_IDS = ["100010"];
+
+function parseMinLevel(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_MIN_LEVEL;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_MIN_LEVEL;
+  return Math.max(0, Math.min(15, parsed));
+}
+
+function parseExcludedRuleIds(raw: string | undefined): string[] {
+  if (raw === undefined) return [...DEFAULT_EXCLUDED_RULE_IDS];
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "none") return [];
+  return trimmed
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
 
 export type IndexerTransport = (config: ServiceCredentials, body: unknown) => Promise<unknown>;
 
@@ -125,10 +144,23 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
 }
 
 export function createWazuhAdapter(
-  options: { transport?: IndexerTransport; loadConfig?: typeof loadIndexerConfig } = {},
+  options: {
+    transport?: IndexerTransport;
+    loadConfig?: typeof loadIndexerConfig;
+    minLevel?: number;
+    excludedRuleIds?: string[];
+  } = {},
 ): AlertSourceAdapter {
   const transport = options.transport ?? httpTransport;
   const loadConfig = options.loadConfig ?? loadIndexerConfig;
+  const minLevel =
+    options.minLevel !== undefined
+      ? Math.max(0, Math.min(15, Math.trunc(options.minLevel)))
+      : parseMinLevel(process.env.SOC_INGEST_MIN_LEVEL);
+  const excludedRuleIds =
+    options.excludedRuleIds !== undefined
+      ? options.excludedRuleIds.map((id) => id.trim()).filter(Boolean)
+      : parseExcludedRuleIds(process.env.SOC_INGEST_EXCLUDE_RULE_IDS);
 
   return {
     sourceKey: "wazuh",
@@ -140,6 +172,11 @@ export function createWazuhAdapter(
         if (!config) return unavailable("Wazuh Indexer is not configured.");
         if (!isSafeAdminServiceUrl(config.url)) return unavailable("Wazuh Indexer URL is not allowed.");
 
+        const filter: object[] = [{ range: { "@timestamp": { gte: since.toISOString() } } }];
+        if (minLevel > 0) filter.push({ range: { "rule.level": { gte: minLevel } } });
+        const mustNot: object[] = excludedRuleIds.length > 0 ? [{ terms: { "rule.id": excludedRuleIds } }] : [];
+        const query = { bool: { filter, ...(mustNot.length ? { must_not: mustNot } : {}) } };
+
         const startedAt = Date.now();
         const alerts: NormalizedAlert[] = [];
         let searchAfter: unknown;
@@ -149,7 +186,7 @@ export function createWazuhAdapter(
             await transport(config, {
               size: PAGE_SIZE,
               sort: [{ "@timestamp": "asc" }, { id: { order: "asc", unmapped_type: "keyword" } }],
-              query: { range: { "@timestamp": { gte: since.toISOString() } } },
+              query,
               ...(searchAfter ? { search_after: searchAfter } : {}),
             }),
           );

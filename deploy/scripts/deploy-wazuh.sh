@@ -2,13 +2,15 @@
 set -euo pipefail
 
 rotate_passwords=false
+apply_retention=false
 deploy_dir=""
 
 for arg in "$@"; do
   case "${arg}" in
     --rotate-passwords) rotate_passwords=true ;;
+    --apply-retention) apply_retention=true ;;
     -h|--help)
-      echo "Usage: bash deploy/scripts/deploy-wazuh.sh [DEPLOY_DIR] [--rotate-passwords]"
+      echo "Usage: bash deploy/scripts/deploy-wazuh.sh [DEPLOY_DIR] [--rotate-passwords] [--apply-retention]"
       exit 0
       ;;
     *) deploy_dir="${arg}" ;;
@@ -78,6 +80,97 @@ wazuh_certs_image="${wazuh_certs_image:-wazuh/wazuh-certs-generator:0.0.2}"
 wazuh_api_password="$(read_env_var WAZUH_API_PASSWORD)"
 wazuh_indexer_password="$(read_env_var WAZUH_INDEXER_PASSWORD)"
 node_extra_ca_certs="$(read_env_var NODE_EXTRA_CA_CERTS)"
+wazuh_retention_days="$(read_env_var WAZUH_RETENTION_DAYS)"
+wazuh_retention_days="${wazuh_retention_days:-30}"
+
+if [[ ! "${wazuh_retention_days}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "WAZUH_RETENTION_DAYS must be a positive integer (got '${wazuh_retention_days}')." >&2
+  exit 1
+fi
+
+apply_ism_retention_policy() {
+  local policy_id="pace-alerts-retention"
+  local policy_json
+  policy_json="$(cat <<EOF
+{
+  "policy": {
+    "description": "PACE IT Central alerts retention policy (${wazuh_retention_days} days)",
+    "default_state": "hot",
+    "states": [
+      {
+        "name": "hot",
+        "actions": [],
+        "transitions": [
+          {
+            "state_name": "delete",
+            "conditions": {
+              "min_index_age": "${wazuh_retention_days}d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "delete",
+        "actions": [
+          {
+            "delete": {}
+          }
+        ],
+        "transitions": []
+      }
+    ],
+    "ism_template": [
+      {
+        "index_patterns": ["wazuh-alerts-*"],
+        "priority": 100
+      }
+    ]
+  }
+}
+EOF
+)"
+  echo "Applying Wazuh Indexer ISM retention policy '${policy_id}' (${wazuh_retention_days}d)..."
+  local existing status body seq_no primary_term url
+  existing="$(docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
+    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -w "\n%{http_code}" "https://wazuh.indexer:9200/_plugins/_ism/policies/'"${policy_id}"'"')"
+  status="$(printf '%s\n' "${existing}" | tail -n 1)"
+  body="$(printf '%s\n' "${existing}" | sed '$d')"
+
+  if [[ "${status}" == "404" ]]; then
+    url="https://wazuh.indexer:9200/_plugins/_ism/policies/${policy_id}"
+  elif [[ "${status}" == "200" ]]; then
+    seq_no="$(printf '%s' "${body}" | grep -oE '"_seq_no":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+    primary_term="$(printf '%s' "${body}" | grep -oE '"_primary_term":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+    if [[ -z "${seq_no}" || -z "${primary_term}" ]]; then
+      echo "Could not read _seq_no/_primary_term from existing ISM policy response." >&2
+      return 1
+    fi
+    url="https://wazuh.indexer:9200/_plugins/_ism/policies/${policy_id}?if_seq_no=${seq_no}&if_primary_term=${primary_term}"
+  else
+    echo "Unexpected HTTP ${status} reading ISM policy '${policy_id}': ${body}" >&2
+    return 1
+  fi
+
+  local put_res put_status put_body
+  put_res="$(printf '%s' "${policy_json}" | docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
+    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -X PUT -H "Content-Type: application/json" --data-binary @- -w "\n%{http_code}" "'"${url}"'"')"
+  put_status="$(printf '%s\n' "${put_res}" | tail -n 1)"
+  put_body="$(printf '%s\n' "${put_res}" | sed '$d')"
+  if [[ "${put_status}" != "200" && "${put_status}" != "201" ]]; then
+    echo "Failed to apply ISM policy '${policy_id}' (HTTP ${put_status}): ${put_body}" >&2
+    return 1
+  fi
+
+  # Attach to existing wazuh-alerts-* indices (non-fatal if none exist or already managed).
+  docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
+    sh -c 'curl -sS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "${WAZUH_INDEXER_USER}:${WAZUH_INDEXER_PASSWORD}" -X POST -H "Content-Type: application/json" -d "{\"policy_id\":\"'"${policy_id}"'\"}" "https://wazuh.indexer:9200/_plugins/_ism/add/wazuh-alerts-*"' >/dev/null || true
+  echo "ISM retention policy '${policy_id}' (${wazuh_retention_days} days) applied."
+}
+
+if [[ "${apply_retention}" == "true" ]]; then
+  apply_ism_retention_policy
+  exit 0
+fi
 
 validate_wazuh_password "WAZUH_API_PASSWORD" "${wazuh_api_password}"
 validate_wazuh_password "WAZUH_INDEXER_PASSWORD" "${wazuh_indexer_password}"
@@ -217,6 +310,9 @@ fi
 # 7. Pull and start Wazuh stack, waiting until both Indexer and Manager report healthy.
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" pull
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" up -d --wait --wait-timeout 240
+
+# 7b. Apply ISM retention policy for wazuh-alerts-* indices.
+apply_ism_retention_policy
 
 # 8. Validate bundled custom decoder & rules inside wazuh.manager.
 echo "Validating Wazuh custom rules with wazuh-analysisd -t..."

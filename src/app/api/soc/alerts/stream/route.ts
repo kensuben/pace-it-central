@@ -1,6 +1,6 @@
 import { requireAuth } from "@/server/auth";
 import { AppError } from "@/server/errors";
-import { AlertDedupe, fetchRecentAlerts } from "@/server/soc/alertStreamService";
+import { AlertDedupe, getCachedRecentAlerts } from "@/server/soc/alertStreamService";
 import { IndexerError } from "@/server/soc/indexerClient";
 
 import { handle } from "../../system/_shared";
@@ -54,7 +54,7 @@ export function GET(request: Request) {
               await requireAuth(request); // Stop streaming once the session is revoked or expires.
               authCheckedAt = Date.now();
             }
-            const { alerts, total } = await fetchRecentAlerts();
+            const { alerts, total } = await getCachedRecentAlerts();
             const fresh = dedupe.filterNew(alerts);
             if (fresh.length) send("alerts", { alerts: fresh, total });
             else emit(": heartbeat\n\n");

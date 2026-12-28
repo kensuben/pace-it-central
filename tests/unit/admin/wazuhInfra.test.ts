@@ -97,4 +97,13 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).toContain("grep -E '^[$]2[aby][$]'");
     expect(script).not.toContain('"^\\$2[aby]\\$"');
   });
+
+  it("configures Wazuh Indexer ISM retention policy with --apply-retention flag", () => {
+    const script = readRepo("deploy/scripts/deploy-wazuh.sh");
+    expect(script).toContain('policy_id="pace-alerts-retention"');
+    expect(script).toContain("--apply-retention");
+    expect(script).toContain("WAZUH_RETENTION_DAYS");
+    expect(script).toContain("/_plugins/_ism/policies/");
+    expect(script).toContain("/_plugins/_ism/add/wazuh-alerts-*");
+  });
 });

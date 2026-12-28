@@ -8,6 +8,7 @@ import { agentIdSchema, handle, parseQuery, timeRangeSchema, upstream } from "..
 
 const schema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
+  page: z.coerce.number().int().min(1).max(200).default(1),
   level: z.enum(["all", "error", "warn", "info", "debug"]).default("all"),
   source: z.string().max(100).optional(),
   search: z.string().max(200).optional(),
@@ -23,7 +24,18 @@ export function GET(request: Request) {
     const filter: object[] = [{ range: { "@timestamp": { gte: `now-${q.timeRange}`, lte: "now" } } }];
     if (q.level !== "all") filter.push({ range: { "rule.level": LOG_LEVEL_RANGES[q.level] } });
     if (q.agentId) filter.push({ term: { "agent.id": q.agentId } });
-    if (q.agent) filter.push({ term: { "agent.name": q.agent } });
+    if (q.agent) {
+      if (/^\d{1,8}$/.test(q.agent)) {
+        filter.push({
+          bool: {
+            should: [{ term: { "agent.id": q.agent } }, { term: { "agent.name": q.agent } }],
+            minimum_should_match: 1,
+          },
+        });
+      } else {
+        filter.push({ term: { "agent.name": q.agent } });
+      }
+    }
     if (q.source && q.source !== "all") {
       const fields = ["rule.groups", "decoder.name", "predecoder.program_name"];
       filter.push({
@@ -41,14 +53,16 @@ export function GET(request: Request) {
           },
         ]
       : [];
+    const from = Math.min((q.page - 1) * q.limit, Math.max(0, 10_000 - q.limit));
     const base = {
+      from,
       size: q.limit,
       track_total_hits: true,
       sort: [{ "@timestamp": "desc" }],
       query: { bool: { filter, must } },
     };
 
-    return upstream({ logs: [], sources: [], total: 0 }, async () => {
+    return upstream({ logs: [], sources: [], total: 0, page: q.page, limit: q.limit }, async () => {
       const response = await indexerSearch<RawAlert>(
         ALERT_INDEX,
         {
@@ -83,7 +97,7 @@ export function GET(request: Request) {
         ...(response.aggregations?.groups?.buckets ?? []),
       ];
       const sources = [...new Set([...buckets.map((b) => String(b.key)), ...logs.map((l) => l.source)])].sort();
-      return { source: "wazuh-indexer", total: totalHits(response), sources, logs };
+      return { source: "wazuh-indexer", total: totalHits(response), page: q.page, limit: q.limit, sources, logs };
     });
   });
 }

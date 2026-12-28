@@ -12,6 +12,7 @@ import {
 import { getPrismaClient } from "../db/client";
 
 import { severityFromLevel, type AlertSeverity, type NormalizedAlert } from "./alertSources/types";
+import { notifyAlert } from "./notifierService";
 
 const NOISE_LEVEL = 5;
 const HIGH_LEVEL = 10;
@@ -376,15 +377,17 @@ async function investigate(alertId: string): Promise<TriageResult> {
   let config: LlmConfig | null = null;
   let decision: TriageDecision | null = null;
   let llmError: string | null = null;
-  try {
-    config = await getLlmConfig();
-    if (config) {
-      const prompt = buildTriagePrompt(toTriageInput(alert, context));
-      decision = (await generateJsonWithLlm(prompt, triageDecisionSchema, { config })).data;
+  if (alert.ruleLevel >= NOISE_LEVEL) {
+    try {
+      config = await getLlmConfig();
+      if (config) {
+        const prompt = buildTriagePrompt(toTriageInput(alert, context));
+        decision = (await generateJsonWithLlm(prompt, triageDecisionSchema, { config })).data;
+      }
+    } catch (error) {
+      llmError = error instanceof Error ? error.message : "LLM triage failed.";
+      console.warn(`Alert ${alert.id}: falling back to rule-based triage. ${llmError}`);
     }
-  } catch (error) {
-    llmError = error instanceof Error ? error.message : "LLM triage failed.";
-    console.warn(`Alert ${alert.id}: falling back to rule-based triage. ${llmError}`);
   }
 
   const correlated = await findCorrelatedCase(alert);
@@ -407,8 +410,8 @@ async function investigate(alertId: string): Promise<TriageResult> {
   }
 
   const autoTicket = await getAutoTicketSeverity();
+  const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
   const caseId = await prisma.$transaction(async (db) => {
-    const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
     const riskScore = decision?.riskScore ?? Math.min(100, Math.round((alert.ruleLevel / 15) * 100));
     let socCase: SocCase;
     if (correlated) {
@@ -479,7 +482,39 @@ async function investigate(alertId: string): Promise<TriageResult> {
     return socCase.id;
   });
 
+  if (outcome === "NEEDS_YOU" || (outcome === "ON_CASE" && (severity === "HIGH" || severity === "CRITICAL"))) {
+    try {
+      await notifyAlert({
+        ruleId: alert.ruleId ?? "unknown",
+        ruleDescription: alert.ruleDescription,
+        level: alert.ruleLevel,
+        agentName: alert.agentName ?? undefined,
+        agentIp: alert.agentIp ?? undefined,
+        srcIp: alert.srcIp ?? undefined,
+        timestamp: alert.occurredAt.toISOString(),
+      });
+    } catch (error) {
+      console.warn(
+        `Alert ${alert.id}: automatic notification failed. ${error instanceof Error ? error.message : "Unknown error"}`,
+      );
+    }
+  }
+
   return { alertId, outcome, caseId, usedLlm: decision !== null };
+}
+
+/** Deletes old noise/excluded alerts that were never attached to a case. */
+export async function pruneOldNoiseAlerts(retentionDays = 30, now = new Date()): Promise<number> {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) return 0;
+  const cutoff = new Date(now.getTime() - retentionDays * 86_400_000);
+  const { count } = await getPrismaClient().socAlertEvent.deleteMany({
+    where: {
+      outcome: { in: ["DISMISSED_NOISE", "EXCLUDED"] },
+      caseId: null,
+      occurredAt: { lt: cutoff },
+    },
+  });
+  return count;
 }
 
 /** Returns claims abandoned by a crashed worker to the queue. */

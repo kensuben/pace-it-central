@@ -115,7 +115,13 @@ services:
     <<: *worker
     image: ${SOC_TRIAGE_WORKER_IMAGE:-${PDF_WORKER_IMAGE}}
     command: ["npm", "run", "worker:soc-triage"]
-    environment: *runtime-env
+    environment:
+      <<: *runtime-env
+      SOC_INGEST_MIN_LEVEL: ${SOC_INGEST_MIN_LEVEL:-}
+      SOC_INGEST_EXCLUDE_RULE_IDS: ${SOC_INGEST_EXCLUDE_RULE_IDS:-}
+      SOC_TRIAGE_BATCH_SIZE: ${SOC_TRIAGE_BATCH_SIZE:-}
+      SOC_TRIAGE_CONCURRENCY: ${SOC_TRIAGE_CONCURRENCY:-}
+      SOC_ALERT_RETENTION_DAYS: ${SOC_ALERT_RETENTION_DAYS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

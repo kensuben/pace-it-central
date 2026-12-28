@@ -2,12 +2,25 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { getPrismaClient } from "@/server/db/client";
 import { getAlertSourceAdapter } from "@/server/soc/alertSources";
-import { ingestAlerts, releaseStaleClaims, triageAlert } from "@/server/soc/vigilEngine";
+import { ingestAlerts, pruneOldNoiseAlerts, releaseStaleClaims, triageAlert } from "@/server/soc/vigilEngine";
+import { mapWithConcurrency } from "@/server/soc/wazuhClient";
+
+function parseClampedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
 
 const once = process.argv.includes("--once");
 const INTERVAL_MS = Math.max(1000, Number(process.env.SOC_TRIAGE_INTERVAL_MS) || 15_000);
 const INITIAL_LOOKBACK_MS = 60 * 60 * 1000;
-const BATCH_SIZE = 10;
+const BATCH_SIZE = parseClampedInt(process.env.SOC_TRIAGE_BATCH_SIZE, 25, 1, 100);
+const CONCURRENCY = parseClampedInt(process.env.SOC_TRIAGE_CONCURRENCY, 4, 1, 10);
+const RETENTION_DAYS = parseClampedInt(process.env.SOC_ALERT_RETENTION_DAYS, 30, 0, 3650);
+const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+let lastPrunedAt = 0;
 
 async function pollSources() {
   const prisma = getPrismaClient();
@@ -42,16 +55,27 @@ async function tick() {
   });
   let triaged = 0;
   let failed = 0;
-  for (const { id } of queue) {
+  await mapWithConcurrency(queue, CONCURRENCY, async ({ id }) => {
     try {
       if (await triageAlert(id)) triaged += 1;
     } catch (error) {
       failed += 1;
       console.error(`SOC triage of alert ${id} failed`, error);
     }
+  });
+  let pruned = 0;
+  if (RETENTION_DAYS > 0 && Date.now() - lastPrunedAt >= PRUNE_INTERVAL_MS) {
+    lastPrunedAt = Date.now();
+    try {
+      pruned = await pruneOldNoiseAlerts(RETENTION_DAYS);
+    } catch (error) {
+      console.error("SOC noise alert retention prune failed", error);
+    }
   }
-  if (inserted || triaged || failed || released) {
-    console.log(`SOC triage: ingested=${inserted} triaged=${triaged} failed=${failed} released=${released}`);
+  if (inserted || triaged || failed || released || pruned) {
+    console.log(
+      `SOC triage: ingested=${inserted} triaged=${triaged} failed=${failed} released=${released} pruned=${pruned}`,
+    );
   }
 }
 

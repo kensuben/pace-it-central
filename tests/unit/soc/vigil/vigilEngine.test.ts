@@ -10,9 +10,27 @@ import {
   ingestAlerts,
   matchesExclusion,
   OUTCOMES,
+  pruneOldNoiseAlerts,
   triageAlert,
   type ClassificationInput,
 } from "@/server/soc/vigilEngine";
+
+const notifyAlertMock = vi.hoisted(() => vi.fn());
+const getLlmConfigMock = vi.hoisted(() => vi.fn());
+const generateJsonWithLlmMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/server/soc/notifierService", () => ({
+  notifyAlert: (...args: unknown[]) => notifyAlertMock(...args),
+}));
+
+vi.mock("@/server/ai/llmProvider", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/server/ai/llmProvider")>();
+  return {
+    ...original,
+    getLlmConfig: (...args: unknown[]) => getLlmConfigMock(...args),
+    generateJsonWithLlm: (...args: unknown[]) => generateJsonWithLlmMock(...args),
+  };
+});
 
 const db = vi.hoisted(() => {
   const models = [
@@ -21,7 +39,7 @@ const db = vi.hoisted(() => {
   ];
   const methods = [
     "findUnique", "findUniqueOrThrow", "findFirst", "findMany", "create", "createMany", "update",
-    "updateMany", "count", "groupBy",
+    "updateMany", "deleteMany", "count", "groupBy",
   ];
   const client: Record<string, Record<string, ReturnType<typeof vi.fn>>> = {};
   for (const model of models) client[model] = Object.fromEntries(methods.map((name) => [name, vi.fn()]));
@@ -65,6 +83,9 @@ beforeEach(() => {
   for (const model of Object.values(db)) {
     for (const method of Object.values(model)) method.mockReset().mockResolvedValue(null);
   }
+  notifyAlertMock.mockReset().mockResolvedValue({ suppressed: false, results: [] });
+  getLlmConfigMock.mockReset().mockResolvedValue(null);
+  generateJsonWithLlmMock.mockReset();
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   vi.stubEnv("GEMINI_API_KEY", "");
   vi.stubEnv("OLLAMA_BASE_URL", "");
@@ -156,6 +177,55 @@ describe("triage with no LLM configured", () => {
   it("skips alerts another worker claimed", async () => {
     db.socAlertEvent.updateMany!.mockResolvedValue({ count: 0 });
     await expect(triageAlert("a1")).resolves.toBeNull();
+  });
+
+  it("skips LLM calls for low-level noise alerts even when an LLM is configured", async () => {
+    getLlmConfigMock.mockResolvedValue({ provider: "GEMINI", model: "gemini-2.5-flash", apiKey: "k" });
+    db.socAlertEvent.findUniqueOrThrow!.mockResolvedValue({ ...alert, ruleLevel: 3, severity: "LOW" });
+    await expect(triageAlert("a1")).resolves.toMatchObject({ outcome: "DISMISSED_NOISE", usedLlm: false });
+    expect(getLlmConfigMock).not.toHaveBeenCalled();
+    expect(generateJsonWithLlmMock).not.toHaveBeenCalled();
+    expect(notifyAlertMock).not.toHaveBeenCalled();
+  });
+
+  it("triggers automatic notification for NEEDS_YOU alerts and survives notifier errors", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    notifyAlertMock.mockRejectedValueOnce(new Error("smtp down"));
+    db.socAlertEvent.findUniqueOrThrow!.mockResolvedValue({ ...alert, ruleLevel: 12, severity: "CRITICAL" });
+    db.socCase.create!.mockImplementation(({ data }) => ({ id: "c1", caseNumber: 1, ticketId: null, ...data }));
+    db.itTicket.create!.mockResolvedValue({ id: "t1" });
+
+    await expect(triageAlert("a1")).resolves.toMatchObject({ outcome: "NEEDS_YOU", caseId: "c1" });
+    expect(notifyAlertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ruleId: "5716",
+        level: 12,
+        agentName: "web01",
+        srcIp: "203.0.113.9",
+      }),
+    );
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+  });
+});
+
+describe("noise alert retention pruning", () => {
+  it("deletes only old noise/excluded alerts without a case", async () => {
+    db.socAlertEvent.deleteMany!.mockResolvedValue({ count: 7 });
+    const now = new Date("2026-12-28T00:00:00Z");
+    await expect(pruneOldNoiseAlerts(30, now)).resolves.toBe(7);
+    expect(db.socAlertEvent.deleteMany).toHaveBeenCalledWith({
+      where: {
+        outcome: { in: ["DISMISSED_NOISE", "EXCLUDED"] },
+        caseId: null,
+        occurredAt: { lt: new Date(now.getTime() - 30 * 86_400_000) },
+      },
+    });
+  });
+
+  it("returns 0 when retentionDays is disabled", async () => {
+    await expect(pruneOldNoiseAlerts(0)).resolves.toBe(0);
+    expect(db.socAlertEvent.deleteMany).not.toHaveBeenCalled();
   });
 });
 
@@ -254,6 +324,20 @@ describe("wazuh adapter", () => {
       loadConfig: async () => ({ url: "https://indexer.test:9200", username: "u", password: "p" }),
     });
     const result = await adapter.fetchRecentAlerts(new Date("2025-12-31T00:00:00Z"));
+    expect(transport).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        query: {
+          bool: {
+            filter: [
+              { range: { "@timestamp": { gte: "2025-12-31T00:00:00.000Z" } } },
+              { range: { "rule.level": { gte: 5 } } },
+            ],
+            must_not: [{ terms: { "rule.id": ["100010"] } }],
+          },
+        },
+      }),
+    );
     expect(result.alerts[0]).toMatchObject({
       externalId: "d1",
       severity: "CRITICAL",
@@ -262,5 +346,30 @@ describe("wazuh adapter", () => {
       srcIp: "203.0.113.5",
       mitreIds: ["T1098"],
     });
+  });
+
+  it("respects custom minLevel and excludedRuleIds overrides", async () => {
+    const transport = vi.fn().mockResolvedValue({ hits: { hits: [] } });
+    const adapter = createWazuhAdapter({
+      transport,
+      loadConfig: async () => ({ url: "https://indexer.test:9200", username: "u", password: "p" }),
+      minLevel: 8,
+      excludedRuleIds: ["100010", "5716"],
+    });
+    await adapter.fetchRecentAlerts(new Date("2025-12-31T00:00:00Z"));
+    expect(transport).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        query: {
+          bool: {
+            filter: [
+              { range: { "@timestamp": { gte: "2025-12-31T00:00:00.000Z" } } },
+              { range: { "rule.level": { gte: 8 } } },
+            ],
+            must_not: [{ terms: { "rule.id": ["100010", "5716"] } }],
+          },
+        },
+      }),
+    );
   });
 });

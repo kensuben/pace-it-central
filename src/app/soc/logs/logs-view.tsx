@@ -1,7 +1,7 @@
 "use client";
 
-import { Download, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { Download, RefreshCw, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { AiAnalysisPanel } from "@/components/soc/ai-analysis";
 import { useApi, useDebounced } from "@/components/soc/hooks";
@@ -19,6 +19,7 @@ import {
   Loading,
   Modal,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Unavailable,
@@ -36,6 +37,7 @@ const LEVELS = [
   ["debug", "Debug"],
 ] as const;
 const AI_BATCH = 50;
+const LIMIT = 100;
 
 interface LogRow {
   id: string;
@@ -51,26 +53,69 @@ interface LogRow {
   ruleLevel: number;
 }
 
-export function LogsView() {
-  const [level, setLevel] = useState("all");
+export interface LogsViewProps {
+  initialAgentId?: string;
+  initialAgentName?: string;
+  initialLevel?: string;
+  initialTimeRange?: string;
+  initialSearch?: string;
+}
+
+export function LogsView({
+  initialAgentId = "",
+  initialAgentName = "",
+  initialLevel = "all",
+  initialTimeRange = "24h",
+  initialSearch = "",
+}: LogsViewProps = {}) {
+  const validLevel = LEVELS.some(([key]) => key === initialLevel) ? initialLevel : "all";
+  const validTime = TIME_OPTIONS.some(([key]) => key === initialTimeRange) ? initialTimeRange : "24h";
+  const [level, setLevel] = useState(validLevel);
   const [source, setSource] = useState("all");
-  const [timeRange, setTimeRange] = useState("24h");
-  const [agent, setAgent] = useState("");
-  const [search, setSearch] = useState("");
+  const [timeRange, setTimeRange] = useState(validTime);
+  const [agentId, setAgentId] = useState(initialAgentId);
+  const [agentName, setAgentName] = useState(initialAgentName);
+  const [search, setSearch] = useState(initialSearch);
+  const [page, setPage] = useState(1);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [analysing, setAnalysing] = useState<LogRow[] | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const debounced = useDebounced(search.trim());
+  const agents =
+    useApi<{ agents: WazuhAgent[] }>("/api/soc/agents").data?.agents ?? [];
+
+  const matchedAgentId =
+    agentId || (agentName ? (agents.find((a) => a.name === agentName)?.id ?? "") : "");
+  const queryAgentId = matchedAgentId || undefined;
+  const queryAgentName = !matchedAgentId && agentName ? agentName : undefined;
+
   const { data, error, reload } = useApi<{
     available: boolean;
     message?: string;
     total: number;
+    page?: number;
+    limit?: number;
     sources: string[];
     logs: LogRow[];
   }>(
-    `/api/soc/logs${buildQuery({ level, source, timeRange, agent, search: debounced, limit: 200 })}`,
+    `/api/soc/logs${buildQuery({
+      level,
+      source,
+      timeRange,
+      agentId: queryAgentId,
+      agent: queryAgentName,
+      search: debounced,
+      page,
+      limit: LIMIT,
+    })}`,
   );
-  const agents =
-    useApi<{ agents: WazuhAgent[] }>("/api/soc/agents").data?.agents ?? [];
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(reload, 15_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, reload]);
+
   const logs = data?.logs ?? [];
   // Keep the chosen source selectable even while a new result set is loading.
   const sources = [
@@ -80,9 +125,31 @@ export function LogsView() {
     ]),
   ];
 
+  const agentOptions: readonly (readonly [string, string])[] = [
+    ["", "All agents"],
+    ...agents.map((a) => [a.id, `${a.name} (#${a.id})`] as const),
+    ...(agentId && !agents.some((a) => a.id === agentId)
+      ? ([[agentId, `Agent #${agentId}`]] as const)
+      : []),
+    ...(agentName && !matchedAgentId
+      ? ([[`name:${agentName}`, agentName]] as const)
+      : []),
+  ];
+  const selectedAgentValue = matchedAgentId || (agentName ? `name:${agentName}` : "");
+
   return (
     <>
       <PageHeader description="Search Wazuh events" title="Event Explorer">
+        <Button
+          aria-pressed={autoRefresh}
+          onClick={() => setAutoRefresh((v) => !v)}
+          size="sm"
+          type="button"
+          variant={autoRefresh ? "default" : "outline"}
+        >
+          <RefreshCw className={autoRefresh ? "animate-spin" : undefined} size={14} />
+          Auto 15s
+        </Button>
         <Button onClick={reload} size="sm" type="button" variant="outline">
           Refresh
         </Button>
@@ -140,19 +207,28 @@ export function LogsView() {
           <input
             aria-label="Search events"
             className={`${inputClass} flex-1`}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder="Search events…"
             value={search}
           />
           <Select
             label="Level"
-            onChange={setLevel}
+            onChange={(value) => {
+              setLevel(value);
+              setPage(1);
+            }}
             options={LEVELS}
             value={level}
           />
           <Select
             label="Source"
-            onChange={setSource}
+            onChange={(value) => {
+              setSource(value);
+              setPage(1);
+            }}
             options={[
               ["all", "All sources"],
               ...sources.map((s) => [s, s] as const),
@@ -161,18 +237,27 @@ export function LogsView() {
           />
           <Select
             label="Time range"
-            onChange={setTimeRange}
+            onChange={(value) => {
+              setTimeRange(value);
+              setPage(1);
+            }}
             options={TIME_OPTIONS}
             value={timeRange}
           />
           <Select
             label="Agent"
-            onChange={setAgent}
-            options={[
-              ["", "All agents"],
-              ...agents.map((a) => [a.name, a.name] as const),
-            ]}
-            value={agent}
+            onChange={(value) => {
+              if (value.startsWith("name:")) {
+                setAgentId("");
+                setAgentName(value.slice(5));
+              } else {
+                setAgentId(value);
+                setAgentName("");
+              }
+              setPage(1);
+            }}
+            options={agentOptions}
+            value={selectedAgentValue}
           />
         </div>
         <ErrorBanner message={error} />
@@ -214,6 +299,12 @@ export function LogsView() {
             ))}
           </DataTable>
         )}
+        <Pagination
+          limit={LIMIT}
+          onPage={setPage}
+          page={page}
+          total={data?.total ?? 0}
+        />
       </Panel>
       {analysing && (
         <Modal
