@@ -959,23 +959,41 @@ function DeployAgentPanel({
             </span>
           )}
         </label>
-        {!isV5 ? (
-          <label className="grid gap-1 text-xs font-medium">
-            <span>Assign group (optional, 4.x)</span>
-            <Select
-              aria-label="Assign group"
-              empty="default"
-              onChange={(e) => setGroup(e.target.value)}
-              options={groups.map((g) => ({ value: g.name, label: g.name }))}
-              value={group}
-            />
-            {!groupValid && (
-              <span className="text-[11px] font-normal text-rose-300">
-                Invalid group name format.
-              </span>
-            )}
-          </label>
-        ) : (
+        <label className="grid gap-1 text-xs font-medium">
+          <span>Assign group (optional)</span>
+          <Select
+            aria-label="Assign group"
+            empty="default"
+            onChange={(e) => setGroup(e.target.value)}
+            options={groups.map((g) => ({ value: g.name, label: g.name }))}
+            value={group}
+          />
+          {!groupValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              Invalid group name format.
+            </span>
+          )}
+        </label>
+      </div>
+
+      {/* GPG Fingerprint (+ optional Enrollment Token paste on Wazuh 5.x) */}
+      <div className={isV5 ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
+        <label className="grid gap-1 text-xs font-medium">
+          <span>Wazuh GPG key fingerprint (40-hex pinned verification)</span>
+          <input
+            aria-invalid={!fprValid}
+            className={`${inputClass} font-mono text-xs`}
+            onChange={(e) => setGpgFingerprint(e.target.value)}
+            placeholder={WAZUH_OFFICIAL_GPG_FPR}
+            value={gpgFingerprint}
+          />
+          {!fprValid && (
+            <span className="text-[11px] font-normal text-rose-300">
+              Must be a 40-character hexadecimal GPG fingerprint.
+            </span>
+          )}
+        </label>
+        {isV5 && (
           <label className="grid gap-1 text-xs font-medium">
             <span>Enrollment token (optional paste)</span>
             <input
@@ -994,23 +1012,6 @@ function DeployAgentPanel({
           </label>
         )}
       </div>
-
-      {/* GPG Fingerprint */}
-      <label className="grid gap-1 text-xs font-medium">
-        <span>Wazuh GPG key fingerprint (40-hex pinned verification)</span>
-        <input
-          aria-invalid={!fprValid}
-          className={`${inputClass} font-mono text-xs`}
-          onChange={(e) => setGpgFingerprint(e.target.value)}
-          placeholder={WAZUH_OFFICIAL_GPG_FPR}
-          value={gpgFingerprint}
-        />
-        {!fprValid && (
-          <span className="text-[11px] font-normal text-rose-300">
-            Must be a 40-character hexadecimal GPG fingerprint.
-          </span>
-        )}
-      </label>
 
       {/* Wazuh 5.0 Enrollment Tokens section */}
       {isV5 && (

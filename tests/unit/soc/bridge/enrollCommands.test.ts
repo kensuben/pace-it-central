@@ -28,37 +28,48 @@ describe("enroll commands", () => {
     expect(apt).toContain("apt-get install -y wazuh-agent=5.0.0-1");
   });
 
-  it("embeds validated enrollment tokens across 5.0 OS builders and preserves hardened 4.x builders", () => {
+  it("embeds validated enrollment tokens and group assignment across 5.0 OS builders and preserves hardened 4.x builders", () => {
     const token = "eyJ2ZXIiOjEsImFkZHIiOiJ3YXp1aCJ9.signature_ok";
     const apt5 = linuxInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "web-01",
+      group: "ub-server",
       enrollmentToken: token,
     });
     expect(apt5).toContain(`WAZUH_ENROLLMENT_TOKEN='${token}'`);
+    expect(apt5).toContain("export WAZUH_AGENT_GROUP='ub-server'");
+    expect(apt5).toContain("WAZUH_AGENT_GROUP='ub-server'");
+    expect(apt5).toContain('if [ "$(id -u)" -eq 0 ]; then bash /tmp/pace-wazuh-install.sh; else sudo bash /tmp/pace-wazuh-install.sh; fi');
     expect(apt5).not.toContain("read -rsp");
 
     const rhel5 = rhelInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "db-01",
+      group: "ub-server",
       enrollmentToken: token,
     });
     expect(rhel5).toContain("https://packages.wazuh.com/production/5.x/yum/");
     expect(rhel5).toContain("for port in 1517; do");
     expect(rhel5).toContain(`WAZUH_ENROLLMENT_TOKEN='${token}'`);
+    expect(rhel5).toContain("export WAZUH_AGENT_GROUP='ub-server'");
+    expect(rhel5).toContain("WAZUH_AGENT_GROUP='ub-server'");
 
     const win5 = windowsInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "win-01",
+      group: "ub-server",
       enrollmentToken: token,
     });
     expect(win5).toContain("https://packages.wazuh.com/production/5.x/windows/wazuh-agent-5.0.0.msi");
     expect(win5).toContain("@(1517)");
     expect(win5).toContain("WAZUH_ENROLLMENT_TOKEN");
+    expect(win5).toContain("WAZUH_AGENT_GROUP=ub-server");
 
     const mac5 = macosInstallCommand("192.168.250.20", "5.0.0", {
       agentName: "mac-01",
+      group: "ub-server",
       enrollmentToken: token,
     });
     expect(mac5).toContain("https://packages.wazuh.com/production/5.x/macos/wazuh-agent-5.0.0.${ARCH}.pkg");
     expect(mac5).toContain("for port in 1517; do");
+    expect(mac5).toContain("WAZUH_AGENT_GROUP='ub-server'");
     expect(mac5).toContain("status='connected'");
 
     // Legacy 4.x compatibility

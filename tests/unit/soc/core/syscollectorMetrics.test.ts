@@ -82,6 +82,8 @@ describe("syscollectorService metrics", () => {
                   should: [
                     { terms: { "rule.id": [...METRICS_RULE_IDS] } },
                     { terms: { "wazuh.rule.id": [...METRICS_RULE_IDS] } },
+                    { term: { "wazuh.protocol.location": "command_soc-metrics" } },
+                    { term: { "process.name": "pace-metrics" } },
                   ],
                   minimum_should_match: 1,
                 },
@@ -188,6 +190,71 @@ describe("syscollectorService metrics", () => {
     expect(history).toEqual([
       { timestamp: "2026-12-28T03:01:00Z", cpu: 18, memory: 40, storage: 50 },
       { timestamp: "2026-12-28T03:02:00Z", cpu: 25, memory: 42, storage: 50 },
+    ]);
+  });
+
+  it("parses SOC_METRICS JSON lines from message and event.original for Wazuh 5.0 events without data", async () => {
+    indexerSearchMock.mockResolvedValueOnce({
+      hits: {
+        hits: [
+          {
+            _source: {
+              "@timestamp": "2026-12-28T07:15:00Z",
+              wazuh: { agent: { id: "001" } },
+              message:
+                'SOC_METRICS {"soc_metrics":{"hostname":"ubtsrvweb01","cpu":12.3,"memory":45.6,"storage":31}}',
+            },
+          },
+        ],
+      },
+    });
+    listAgentsMock.mockResolvedValueOnce([{ id: "001", name: "ubwsrv01-2224", ip: "192.168.250.24" }]);
+
+    const [metric] = await getAgentMetrics("001");
+    expect(metric).toEqual({
+      agentId: "001",
+      agentName: "ubwsrv01-2224",
+      agentIp: "192.168.250.24",
+      cpu: 12.3,
+      memory: 45.6,
+      storage: 31,
+      timestamp: "2026-12-28T07:15:00Z",
+      source: "indexer",
+    });
+
+    indexerSearchMock.mockResolvedValueOnce({
+      hits: {
+        hits: [
+          {
+            _source: {
+              "@timestamp": "2026-12-28T07:16:00Z",
+              event: {
+                original: 'SOC_METRICS {"soc_metrics":{"cpu":20.5,"memory":47.1,"storage":31}}',
+              },
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "2026-12-28T07:15:30Z",
+              event: {
+                original: "SOC_METRICS {not valid json",
+              },
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "2026-12-28T07:15:00Z",
+              message: 'SOC_METRICS {"cpu":14,"memory":44,"storage":30}',
+            },
+          },
+        ],
+      },
+    });
+
+    const history = await getAgentMetricsHistory("001", "1h", 60);
+    expect(history).toEqual([
+      { timestamp: "2026-12-28T07:15:00Z", cpu: 14, memory: 44, storage: 30 },
+      { timestamp: "2026-12-28T07:16:00Z", cpu: 20.5, memory: 47.1, storage: 31 },
     ]);
   });
 });

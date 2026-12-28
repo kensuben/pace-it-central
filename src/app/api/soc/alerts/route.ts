@@ -50,7 +50,6 @@ async function fromIndexer(q: Query) {
             fields: [
               "wazuh.rule.title",
               "wazuh.rule.description",
-              "event.original",
               "wazuh.agent.name",
               "message",
               "rule.description",

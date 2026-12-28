@@ -42,6 +42,9 @@ type Raw = Partial<Record<keyof Values, string | number>>;
 type MetricsHit = {
   "@timestamp"?: string;
   timestamp?: string;
+  message?: string;
+  full_log?: string;
+  event?: { original?: string };
   agent?: { id?: string };
   wazuh?: { agent?: { id?: string } };
   data?: Raw & { soc_metrics?: Raw };
@@ -59,8 +62,27 @@ function percent(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 10) / 10 : null;
 }
 
+function parseSocMetricsText(text?: string): Raw | null {
+  if (!text || !text.includes("SOC_METRICS")) return null;
+  const match = /SOC_METRICS\s+(\{[\s\S]*\})/.exec(text);
+  if (!match) return null;
+  try {
+    const parsed: unknown = JSON.parse(match[1]);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Raw & { soc_metrics?: unknown };
+    const nested =
+      obj.soc_metrics && typeof obj.soc_metrics === "object" && !Array.isArray(obj.soc_metrics)
+        ? (obj.soc_metrics as Raw)
+        : {};
+    return { ...nested, ...obj };
+  } catch {
+    return null;
+  }
+}
+
 function extractMetrics(source: MetricsHit): Values {
-  const data: Raw = { ...source.data?.soc_metrics, ...source.data };
+  const fromText = parseSocMetricsText(source.message ?? source.event?.original ?? source.full_log);
+  const data: Raw = { ...fromText, ...source.data?.soc_metrics, ...source.data };
   return {
     cpu: percent(data.cpu),
     memory: percent(data.memory),
@@ -72,7 +94,12 @@ function buildMetricsRuleFilter(): object {
   const ids = [...METRICS_RULE_IDS];
   return {
     bool: {
-      should: [{ terms: { "rule.id": ids } }, { terms: { "wazuh.rule.id": ids } }],
+      should: [
+        { terms: { "rule.id": ids } },
+        { terms: { "wazuh.rule.id": ids } },
+        { term: { "wazuh.protocol.location": "command_soc-metrics" } },
+        { term: { "process.name": "pace-metrics" } },
+      ],
       minimum_should_match: 1,
     },
   };

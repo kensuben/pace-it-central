@@ -63,7 +63,7 @@ function wrapHardenedBash(body: string, scriptPath: string, marker: string, fail
     "trap cleanup EXIT",
     body,
     marker,
-    `[ "$(id -u)" -eq 0 ] && bash ${scriptPath} || sudo bash ${scriptPath}`,
+    `if [ "$(id -u)" -eq 0 ]; then bash ${scriptPath}; else sudo bash ${scriptPath}; fi`,
   ].join("\n");
 }
 
@@ -150,6 +150,7 @@ export function linuxInstallCommand(host: string, version: string, options?: Enr
     ? [
         'WAZUH_ENROLLMENT_TOKEN="$WAZUH_ENROLLMENT_TOKEN"',
         ...(opts.name ? [`WAZUH_AGENT_NAME='${opts.name}'`] : []),
+        ...(opts.group ? [`WAZUH_AGENT_GROUP='${opts.group}'`] : []),
       ]
     : [
         'WAZUH_MANAGER="$WAZUH_MANAGER"',
@@ -160,7 +161,7 @@ export function linuxInstallCommand(host: string, version: string, options?: Enr
   const body = [
     `export WAZUH_MANAGER='${host}'`,
     ...(opts.name ? [`export WAZUH_AGENT_NAME='${opts.name}'`] : []),
-    ...(!isV5 && opts.group ? [`export WAZUH_AGENT_GROUP='${opts.group}'`] : []),
+    ...(opts.group ? [`export WAZUH_AGENT_GROUP='${opts.group}'`] : []),
     'echo "[1/6] Running preflight checks..."',
     '[ "$(id -u)" -eq 0 ] || die "Run this script as root or via sudo."',
     'command -v apt-get >/dev/null || die "apt-get not found. Use the RHEL / Rocky / Alma tab for RPM systems."',
@@ -209,6 +210,7 @@ export function rhelInstallCommand(host: string, version: string, options?: Enro
     ? [
         'WAZUH_ENROLLMENT_TOKEN="$WAZUH_ENROLLMENT_TOKEN"',
         ...(opts.name ? [`WAZUH_AGENT_NAME='${opts.name}'`] : []),
+        ...(opts.group ? [`WAZUH_AGENT_GROUP='${opts.group}'`] : []),
       ]
     : [
         'WAZUH_MANAGER="$WAZUH_MANAGER"',
@@ -219,7 +221,7 @@ export function rhelInstallCommand(host: string, version: string, options?: Enro
   const body = [
     `export WAZUH_MANAGER='${host}'`,
     ...(opts.name ? [`export WAZUH_AGENT_NAME='${opts.name}'`] : []),
-    ...(!isV5 && opts.group ? [`export WAZUH_AGENT_GROUP='${opts.group}'`] : []),
+    ...(opts.group ? [`export WAZUH_AGENT_GROUP='${opts.group}'`] : []),
     'echo "[1/6] Running preflight checks..."',
     '[ "$(id -u)" -eq 0 ] || die "Run this script as root or via sudo."',
     'PKG_MGR="$(command -v dnf || command -v yum || true)"',
@@ -275,6 +277,7 @@ export function windowsInstallCommand(host: string, version: string, options?: E
     ? [
         `/i \`"$env:TEMP\\wazuh-agent.msi\`" /q WAZUH_ENROLLMENT_TOKEN=\`"$token\`"`,
         ...(opts.name ? [`WAZUH_AGENT_NAME=${opts.name}`] : []),
+        ...(opts.group ? [`WAZUH_AGENT_GROUP=${opts.group}`] : []),
       ]
     : [
         `/i \`"$env:TEMP\\wazuh-agent.msi\`" /q WAZUH_MANAGER=${host}`,
@@ -352,6 +355,7 @@ export function macosInstallCommand(host: string, version: string, options?: Enr
     ? [
         'printf \'WAZUH_ENROLLMENT_TOKEN=%s\\n\' "$WAZUH_ENROLLMENT_TOKEN" > /tmp/wazuh_envs',
         ...(opts.name ? [`echo "WAZUH_AGENT_NAME='${opts.name}'" >> /tmp/wazuh_envs`] : []),
+        ...(opts.group ? [`echo "WAZUH_AGENT_GROUP='${opts.group}'" >> /tmp/wazuh_envs`] : []),
       ]
     : [
         `printf "WAZUH_MANAGER='%s'\\n" "$WAZUH_MANAGER" > /tmp/wazuh_envs`,
