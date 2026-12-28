@@ -1,10 +1,11 @@
 import { z } from "zod";
 
-import { getWazuhManagerHost } from "@/lib/env";
+import { getAllowedOrigin, getWazuhManagerHost } from "@/lib/env";
 import { requireAuth, requireRole } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { apiSuccess } from "@/server/http/apiResponse";
 import { checkIndexerHealth } from "@/server/soc/indexerClient";
+import { getOptionalMetricsIngestToken } from "@/server/soc/metricsIngestService";
 import {
   getWazuhManagerSettings,
   listAgents,
@@ -37,13 +38,20 @@ function summarize(agents: WazuhAgent[]) {
 
 export function GET(request: Request) {
   return handle(async () => {
-    await requireAuth(request);
+    const user = await requireAuth(request);
     const { agentId } = parseQuery(request, z.object({ agentId: agentIdSchema.optional() }));
+    const ingestToken = user.role === "ADMIN" ? getOptionalMetricsIngestToken() : null;
+    const origin = ingestToken ? (getAllowedOrigin() ?? new URL(request.url).origin) : null;
+    const metricsCollector =
+      ingestToken && origin
+        ? { ingestUrl: `${origin}/api/soc/metrics/ingest`, ingestToken }
+        : null;
     const empty = {
       agents: [],
       groups: [],
       manager: null,
       indexer: { available: false },
+      metricsCollector,
       summary: { total: 0, active: 0, disconnected: 0, never_connected: 0, pending: 0 },
     };
 
@@ -71,6 +79,7 @@ export function GET(request: Request) {
           managerHost,
         },
         indexer,
+        metricsCollector,
         summary: summarize(agents),
       };
     });

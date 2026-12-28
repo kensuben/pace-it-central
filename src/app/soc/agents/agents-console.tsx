@@ -69,6 +69,7 @@ interface AgentsPayload {
     managerHost: string | null;
   } | null;
   indexer: { available: boolean; status?: string; message?: string };
+  metricsCollector?: { ingestUrl: string; ingestToken: string } | null;
   summary: {
     total: number;
     active: number;
@@ -563,6 +564,7 @@ export function AgentsConsole() {
           isAdmin={isAdmin}
           managerHost={data?.manager?.managerHost ?? ""}
           managerVersion={cleanVersion(data?.manager?.version) || "5.0.0"}
+          metricsCollector={data?.metricsCollector ?? null}
         />
       )}
 
@@ -800,11 +802,13 @@ function DeployAgentPanel({
   isAdmin,
   managerHost,
   managerVersion,
+  metricsCollector,
 }: {
   groups: WazuhGroup[];
   isAdmin: boolean;
   managerHost: string;
   managerVersion: string;
+  metricsCollector: { ingestUrl: string; ingestToken: string } | null;
 }) {
   const [hostOverride, setHostOverride] = useState<string | null>(null);
   const [versionOverride, setVersionOverride] = useState<string | null>(null);
@@ -1212,9 +1216,9 @@ function DeployAgentPanel({
 
       {(osTab === "ubuntu" || osTab === "rhel") && (
         <CopyBlock
-          command={linuxMetricsCollectorCommand()}
-          hint=""
-          title="Step 2 (Optional — Run after Step 1): PACE Host Metrics Collector (CPU / RAM / Disk)"
+          command={linuxMetricsCollectorCommand(metricsCollector ?? undefined)}
+          hint="Configure APP_BASE_URL/ALLOWED_ORIGIN and sign in as ADMIN to include direct 1-minute HTTPS telemetry settings."
+          title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (1m live CPU / RAM / Disk)"
         />
       )}
     </div>

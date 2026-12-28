@@ -5,6 +5,7 @@ import { isValidAgentId } from "@/lib/security";
 
 import { buildAgentIdFilter } from "./alertStreamService";
 import { EVENTS_INDEX, indexerSearch, INVENTORY_HARDWARE_INDEX } from "./indexerClient";
+import { getLatestStoredMetrics, getStoredMetricsHistory } from "./metricsIngestService";
 import {
   getWazuhManagerSettings,
   listAgents,
@@ -33,7 +34,7 @@ export interface AgentMetrics {
   memory: number | null;
   storage: number | null;
   timestamp?: string | null;
-  source: "indexer" | "host" | "syscollector" | "unavailable";
+  source: "collector" | "indexer" | "host" | "syscollector" | "unavailable";
 }
 
 type Values = Pick<AgentMetrics, "cpu" | "memory" | "storage">;
@@ -99,6 +100,7 @@ function buildMetricsRuleFilter(): object {
         { terms: { "wazuh.rule.id": ids } },
         { term: { "wazuh.protocol.location": "command_soc-metrics" } },
         { term: { "process.name": "pace-metrics" } },
+        { term: { "event.dataset": "pace.soc_metrics" } },
       ],
       minimum_should_match: 1,
     },
@@ -139,6 +141,8 @@ export async function getAgentMetricsHistory(
   if (!isValidAgentId(agentId)) throw new Error("Invalid agent ID.");
   const safeRange = ALLOWED_RANGES.has(range) ? range : "1h";
   const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit) || 60));
+  const storedHistory = await getStoredMetricsHistory(agentId, safeRange, safeLimit);
+  if (storedHistory.length > 0) return storedHistory;
   try {
     const response = await indexerSearch<MetricsHit>(EVENTS_INDEX, {
       size: safeLimit,
@@ -305,18 +309,32 @@ async function inventoryMetrics(agentId: string): Promise<TimedValues> {
 
 export async function getAgentMetrics(agentId?: string): Promise<AgentMetrics[]> {
   if (agentId !== undefined && !isValidAgentId(agentId)) throw new Error("Invalid agent ID.");
-  const indexed = await indexerMetrics(agentId);
+  const [stored, indexed] = await Promise.all([
+    getLatestStoredMetrics(agentId),
+    indexerMetrics(agentId),
+  ]);
   let agents: WazuhAgent[];
   try {
     agents = await listAgents(agentId ? `agents_list=${agentId}` : "status=active&limit=50");
   } catch (error) {
-    if (indexed.size === 0) throw error;
-    agents = [...indexed.keys()].map((id) => ({ id, name: "" }));
+    if (stored.size === 0 && indexed.size === 0) throw error;
+    const ids = new Set([...stored.keys(), ...indexed.keys()]);
+    agents = [...ids].map((id) => ({ id, name: "" }));
   }
   return mapWithConcurrency(
     agents.filter((a) => isValidAgentId(a.id)),
     5,
     async (agent) => {
+      const fromCollector = stored.get(agent.id);
+      if (fromCollector) {
+        return {
+          agentId: agent.id,
+          agentName: agent.name || null,
+          agentIp: agent.ip ?? null,
+          ...fromCollector,
+          source: "collector",
+        };
+      }
       const fromIndex = indexed.get(agent.id);
       if (fromIndex) {
         return {

@@ -1572,6 +1572,20 @@ model DeviceSocLink {
   deviceInstance   DeviceInstance @relation(fields: [deviceInstanceId], references: [id], onDelete: Cascade)
 }
 
+model SocAgentMetric {
+  id        String   @id @default(cuid())
+  agentId   String
+  agentName String?
+  hostname  String?
+  cpu       Float?
+  memory    Float?
+  storage   Float?
+  sampledAt DateTime @default(now())
+
+  @@index([agentId, sampledAt])
+  @@index([sampledAt])
+}
+
 // ---------------------------------------------------------------------------
 // Native ITAM & ITSM
 // ---------------------------------------------------------------------------

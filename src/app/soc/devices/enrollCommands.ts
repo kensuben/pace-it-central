@@ -399,8 +399,22 @@ export function macosInstallCommand(host: string, version: string, options?: Enr
   return wrapHardenedBash(body, scriptPath, "PACE_WAZUH_EOF", "Wazuh agent installation");
 }
 
-/** Optional PACE Linux host metrics collector setup (feeds rule IDs 100010-100016). */
-export function linuxMetricsCollectorCommand(): string {
+export interface MetricsCollectorOptions {
+  ingestUrl?: string;
+  ingestToken?: string;
+}
+
+const INGEST_URL_PATTERN = /^https?:\/\/[A-Za-z0-9._:/-]+$/;
+const INGEST_TOKEN_PATTERN = /^[A-Za-z0-9._~+/=-]{16,256}$/;
+
+/** Optional PACE Linux host metrics collector setup (direct 1-minute HTTPS push + SOC_METRICS stdout). */
+export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions): string | null {
+  const ingestUrl = options?.ingestUrl?.trim() || undefined;
+  const ingestToken = options?.ingestToken?.trim() || undefined;
+  if (ingestUrl && !INGEST_URL_PATTERN.test(ingestUrl)) return null;
+  if (ingestToken && !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
+
+  const hasDirectIngest = Boolean(ingestUrl && ingestToken);
   const scriptPath = "/tmp/pace-metrics-collector-install.sh";
   const body = [
     'echo "[1/4] Checking prerequisites..."',
@@ -414,17 +428,64 @@ export function linuxMetricsCollectorCommand(): string {
     'curl -fsSL --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 https://raw.githubusercontent.com/kensuben/pace-it-central/main/infra/wazuh/metrics-collector.sh -o "$WORK/metrics-collector.sh"',
     '[ -s "$WORK/metrics-collector.sh" ] && [ "$(head -n 1 "$WORK/metrics-collector.sh")" = "#!/usr/bin/env bash" ] || die "Downloaded metrics-collector.sh is empty or invalid."',
     'install -o root -g wazuh -m 750 "$WORK/metrics-collector.sh" /var/ossec/wodles/metrics-collector.sh',
-    'echo "[4/4] Verifying SOC_METRICS JSON output..."',
-    'OUTPUT="$(/var/ossec/wodles/metrics-collector.sh)"',
-    'case "$OUTPUT" in',
-    '  "SOC_METRICS "*)',
-    '    echo "[OK] Verified metrics output: $OUTPUT"',
-    '    echo "     Next: assign the \'PACE Metrics Wodle\' template in Groups & Config and restart wazuh-agent."',
-    "    ;;",
-    "  *)",
-    '    die "Unexpected metrics-collector.sh output: $OUTPUT"',
-    "    ;;",
-    "esac",
+    ...(hasDirectIngest
+      ? [
+          '[ -s /var/ossec/etc/client.keys ] || die "/var/ossec/etc/client.keys is empty. Ensure the agent is enrolled (Step 1) first."',
+          'cat << \'PACE_ENV_EOF\' > "$WORK/pace-metrics.env"',
+          `PACE_METRICS_URL=${ingestUrl}`,
+          `PACE_METRICS_TOKEN=${ingestToken}`,
+          "PACE_ENV_EOF",
+          'install -o root -g wazuh -m 640 "$WORK/pace-metrics.env" /etc/pace-metrics.env',
+          'cat << \'PACE_SVC_EOF\' > /etc/systemd/system/pace-metrics.service',
+          "[Unit]",
+          "Description=PACE IT Central Host Metrics Collector",
+          "After=network-online.target wazuh-agent.service",
+          "Wants=network-online.target",
+          "",
+          "[Service]",
+          "Type=oneshot",
+          "ExecStart=/var/ossec/wodles/metrics-collector.sh",
+          "PACE_SVC_EOF",
+          'cat << \'PACE_TMR_EOF\' > /etc/systemd/system/pace-metrics.timer',
+          "[Unit]",
+          "Description=Run PACE Host Metrics Collector every 60 seconds",
+          "",
+          "[Timer]",
+          "OnBootSec=15s",
+          "OnUnitActiveSec=60s",
+          "Unit=pace-metrics.service",
+          "Persistent=true",
+          "",
+          "[Install]",
+          "WantedBy=timers.target",
+          "PACE_TMR_EOF",
+          "systemctl daemon-reload",
+          "systemctl enable --now pace-metrics.timer",
+          'echo "[4/4] Verifying SOC_METRICS output and live delivery to PACE IT Central..."',
+          'OUTPUT="$(PACE_METRICS_STRICT=1 /var/ossec/wodles/metrics-collector.sh)"',
+          'case "$OUTPUT" in',
+          '  "SOC_METRICS "*)',
+          '    echo "[OK] Verified & delivered metrics to PACE IT Central: $OUTPUT"',
+          '    echo "     Timer active: systemctl status pace-metrics.timer (runs every 60s)"',
+          "    ;;",
+          "  *)",
+          '    die "Unexpected metrics-collector.sh output: $OUTPUT"',
+          "    ;;",
+          "esac",
+        ]
+      : [
+          'echo "[4/4] Verifying SOC_METRICS JSON output..."',
+          'OUTPUT="$(/var/ossec/wodles/metrics-collector.sh)"',
+          'case "$OUTPUT" in',
+          '  "SOC_METRICS "*)',
+          '    echo "[OK] Verified metrics output: $OUTPUT"',
+          '    echo "     Next: assign the \'PACE Metrics Wodle\' template in Groups & Config and restart wazuh-agent."',
+          "    ;;",
+          "  *)",
+          '    die "Unexpected metrics-collector.sh output: $OUTPUT"',
+          "    ;;",
+          "esac",
+        ]),
   ].join("\n");
 
   return wrapHardenedBash(body, scriptPath, "PACE_METRICS_EOF", "PACE metrics collector setup");

@@ -103,8 +103,9 @@ describe("enroll commands", () => {
     expect(isWazuhV5Version("4.14.12")).toBe(false);
   });
 
-  it("provides a hardened paste-safe PACE metrics collector script with prerequisite checks", () => {
+  it("provides a hardened paste-safe PACE metrics collector script with prerequisite checks and direct ingest timer", () => {
     const cmd = linuxMetricsCollectorCommand();
+    expect(cmd).not.toBeNull();
     expect(cmd).toContain("cat <<'PACE_METRICS_EOF' > /tmp/pace-metrics-collector-install.sh");
     expect(cmd).toContain("set -Eeuo pipefail");
     expect(cmd).toContain("umask 077");
@@ -112,5 +113,29 @@ describe("enroll commands", () => {
     expect(cmd).toContain("install -d -o root -g wazuh -m 750 /var/ossec/wodles");
     expect(cmd).toContain("metrics-collector.sh");
     expect(cmd).toContain("SOC_METRICS");
+
+    const direct = linuxMetricsCollectorCommand({
+      ingestUrl: "https://itcentral.pace.edu.vn/api/soc/metrics/ingest",
+      ingestToken: "0123456789abcdef0123456789abcdef",
+    });
+    expect(direct).not.toBeNull();
+    expect(direct).toContain("PACE_METRICS_URL=https://itcentral.pace.edu.vn/api/soc/metrics/ingest");
+    expect(direct).toContain("PACE_METRICS_TOKEN=0123456789abcdef0123456789abcdef");
+    expect(direct).toContain("/etc/pace-metrics.env");
+    expect(direct).toContain("pace-metrics.timer");
+    expect(direct).toContain("PACE_METRICS_STRICT=1 /var/ossec/wodles/metrics-collector.sh");
+
+    expect(
+      linuxMetricsCollectorCommand({
+        ingestUrl: "https://bad;rm -rf /",
+        ingestToken: "0123456789abcdef0123456789abcdef",
+      }),
+    ).toBeNull();
+    expect(
+      linuxMetricsCollectorCommand({
+        ingestUrl: "https://itcentral.pace.edu.vn/api/soc/metrics/ingest",
+        ingestToken: "bad;id",
+      }),
+    ).toBeNull();
   });
 });

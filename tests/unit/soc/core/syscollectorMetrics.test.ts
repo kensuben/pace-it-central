@@ -4,6 +4,13 @@ const indexerSearchMock = vi.fn();
 const listAgentsMock = vi.fn();
 const wazuhFetchMock = vi.fn();
 const getWazuhManagerSettingsMock = vi.fn();
+const getLatestStoredMetricsMock = vi.fn();
+const getStoredMetricsHistoryMock = vi.fn();
+
+vi.mock("@/server/soc/metricsIngestService", () => ({
+  getLatestStoredMetrics: (...args: unknown[]) => getLatestStoredMetricsMock(...args),
+  getStoredMetricsHistory: (...args: unknown[]) => getStoredMetricsHistoryMock(...args),
+}));
 
 vi.mock("@/server/soc/indexerClient", () => ({
   ALERT_INDEX: "wazuh-findings-v5-*,wazuh-alerts-*",
@@ -50,6 +57,8 @@ describe("syscollectorService metrics", () => {
     listAgentsMock.mockReset();
     wazuhFetchMock.mockReset();
     getWazuhManagerSettingsMock.mockReset().mockResolvedValue(null);
+    getLatestStoredMetricsMock.mockReset().mockResolvedValue(new Map());
+    getStoredMetricsHistoryMock.mockReset().mockResolvedValue([]);
   });
 
   it("queries all METRICS_RULE_IDS (100010-100016) across 5.0/4.x indices and returns nested soc_metrics", async () => {
@@ -84,6 +93,7 @@ describe("syscollectorService metrics", () => {
                     { terms: { "wazuh.rule.id": [...METRICS_RULE_IDS] } },
                     { term: { "wazuh.protocol.location": "command_soc-metrics" } },
                     { term: { "process.name": "pace-metrics" } },
+                    { term: { "event.dataset": "pace.soc_metrics" } },
                   ],
                   minimum_should_match: 1,
                 },
@@ -255,6 +265,46 @@ describe("syscollectorService metrics", () => {
     expect(history).toEqual([
       { timestamp: "2026-12-28T07:15:00Z", cpu: 14, memory: 44, storage: 30 },
       { timestamp: "2026-12-28T07:16:00Z", cpu: 20.5, memory: 47.1, storage: 31 },
+    ]);
+  });
+
+  it("prefers direct collector metrics stored in PostgreSQL over Indexer and Syscollector", async () => {
+    getLatestStoredMetricsMock.mockResolvedValueOnce(
+      new Map([
+        [
+          "002",
+          {
+            cpu: 3.1,
+            memory: 11.8,
+            storage: 26,
+            timestamp: "2026-12-28T08:40:00Z",
+          },
+        ],
+      ]),
+    );
+    getStoredMetricsHistoryMock.mockResolvedValueOnce([
+      { timestamp: "2026-12-28T08:39:00Z", cpu: 2.5, memory: 11.6, storage: 26 },
+      { timestamp: "2026-12-28T08:40:00Z", cpu: 3.1, memory: 11.8, storage: 26 },
+    ]);
+    indexerSearchMock.mockResolvedValueOnce({ hits: { hits: [] } });
+    listAgentsMock.mockResolvedValueOnce([{ id: "002", name: "ubwsrv-01-2224", ip: "192.168.250.24" }]);
+
+    const [metric] = await getAgentMetrics("002");
+    expect(metric).toEqual({
+      agentId: "002",
+      agentName: "ubwsrv-01-2224",
+      agentIp: "192.168.250.24",
+      cpu: 3.1,
+      memory: 11.8,
+      storage: 26,
+      timestamp: "2026-12-28T08:40:00Z",
+      source: "collector",
+    });
+
+    const history = await getAgentMetricsHistory("002", "1h", 60);
+    expect(history).toEqual([
+      { timestamp: "2026-12-28T08:39:00Z", cpu: 2.5, memory: 11.6, storage: 26 },
+      { timestamp: "2026-12-28T08:40:00Z", cpu: 3.1, memory: 11.8, storage: 26 },
     ]);
   });
 });

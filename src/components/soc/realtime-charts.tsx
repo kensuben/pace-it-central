@@ -38,7 +38,7 @@ const RANGE_OPTIONS = [
   ["24h", "24h"],
 ] as const;
 
-type SourceKind = "node_exporter" | "indexer" | "host" | "syscollector";
+type SourceKind = "node_exporter" | "collector" | "indexer" | "host" | "syscollector";
 
 interface Sample {
   time: string;
@@ -49,6 +49,7 @@ interface Sample {
 
 const SOURCE_LABELS: Record<SourceKind, string> = {
   node_exporter: "Node Exporter (live 5s)",
+  collector: "PACE Metrics Collector (1m)",
   indexer: "PACE Metrics Collector (1m)",
   host: "Manager Host (live 5s)",
   syscollector: "Wazuh Syscollector (1h · RAM only)",
@@ -139,14 +140,14 @@ function AgentChart({ agentId, ip }: { agentId: string; ip: string }) {
       );
     };
 
-    const replaceHistory = (points: MetricsHistoryPoint[]) => {
+    const replaceHistory = (points: MetricsHistoryPoint[], kind: "collector" | "indexer" = "indexer") => {
       const mapped = points.map((p) => ({
         time: formatChartTime(p.timestamp),
         cpu: p.cpu,
         memory: p.memory,
         disk: p.storage,
       }));
-      setSourceKind("indexer");
+      setSourceKind(kind);
       setLastUpdated(mapped.at(-1)?.time ?? null);
       setMessage(null);
       setSamples(mapped);
@@ -199,14 +200,15 @@ function AgentChart({ agentId, ip }: { agentId: string; ip: string }) {
           );
           const metrics = data.metrics[0];
           const history = data.history ?? [];
-          if (metrics?.source === "indexer") {
+          if (metrics?.source === "collector" || metrics?.source === "indexer") {
+            const kind = metrics.source;
             nextDelayMs = INDEXER_POLL_MS;
             if (history.length > 0) {
-              replaceHistory(history);
+              replaceHistory(history, kind);
             } else {
               push(
                 { cpu: metrics.cpu, memory: metrics.memory, disk: metrics.storage },
-                "indexer",
+                kind,
                 metrics.timestamp,
               );
             }
@@ -260,7 +262,7 @@ function AgentChart({ agentId, ip }: { agentId: string; ip: string }) {
               </span>
               {lastUpdated && <span>Last sample: {lastUpdated}</span>}
             </div>
-            {sourceKind === "indexer" && (
+            {(sourceKind === "collector" || sourceKind === "indexer") && (
               <Select
                 label="Metrics range"
                 onChange={(value) => setRange(value as (typeof RANGE_OPTIONS)[number][0])}
@@ -293,11 +295,11 @@ function AgentChart({ agentId, ip }: { agentId: string; ip: string }) {
 
           {sourceKind === "syscollector" && (
             <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
-              Syscollector only reports <strong>RAM usage hourly</strong> (no CPU or Disk). To get 1-minute CPU, RAM, and Disk curves, install{" "}
+              Syscollector only reports <strong>RAM usage hourly</strong> (no CPU or Disk). To get 1-minute CPU, RAM, and Disk curves, run{" "}
               <Link className="font-semibold text-[#59cbe8] hover:underline" href="/soc/agents">
-                PACE Host Metrics Collector
+                Step 2 (PACE Host Metrics Collector)
               </Link>{" "}
-              and enable <strong>PACE Metrics Wodle</strong> in Groups &amp; Config (or run Node Exporter on port 9100).
+              in <strong>Deploy Agent</strong> (or run Node Exporter on port 9100).
             </p>
           )}
 

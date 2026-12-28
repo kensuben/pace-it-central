@@ -10,6 +10,7 @@ const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/api/auth/logout", "
 // Discovery routes authenticate their own bearer tokens (collectors have no browser session).
 const DISCOVERY_PATH =
   /^\/api\/discovery(\/(collectors|scopes|runs(\/[^/]+(\/cancel)?)?|collector\/(claim|heartbeat|batches|finalize)))?$/;
+const METRICS_INGEST_PATH = /^\/api\/soc\/metrics\/ingest$/;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function errorResponse(status: number, code: string, message: string) {
@@ -35,7 +36,11 @@ export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isDiscoveryClient =
     DISCOVERY_PATH.test(pathname) && request.headers.get("authorization")?.startsWith("Bearer ");
-  if (isDiscoveryClient) return NextResponse.next();
+  const isMetricsIngestClient =
+    request.method === "POST" &&
+    METRICS_INGEST_PATH.test(pathname) &&
+    request.headers.get("authorization")?.startsWith("Bearer ");
+  if (isDiscoveryClient || isMetricsIngestClient) return NextResponse.next();
 
   if (!SAFE_METHODS.has(request.method) && !isSameOrigin(request)) {
     return errorResponse(403, "CROSS_ORIGIN_REJECTED", "Cross-origin request rejected.");

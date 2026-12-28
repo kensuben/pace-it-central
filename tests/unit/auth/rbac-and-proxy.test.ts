@@ -57,6 +57,12 @@ describe("proxy", () => {
       headers: { authorization: "Bearer token" },
     });
     expect(collector.headers.get("x-middleware-next")).toBe("1");
+    const metricsIngest = await call("/api/soc/metrics/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer token" },
+    });
+    expect(metricsIngest.headers.get("x-middleware-next")).toBe("1");
+    expect((await call("/api/soc/metrics/ingest", { method: "POST" })).status).toBe(401);
     expect((await call("/api/inventory", { headers: { authorization: "Bearer token" } })).status).toBe(401);
   });
 

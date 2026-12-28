@@ -37,3 +37,53 @@ host=${host//\"/\\\"}
 
 printf 'SOC_METRICS {"soc_metrics":{"hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}}\n' \
   "$host" "$cpu" "$memory" "$storage" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# Optional direct HTTPS push to PACE IT Central (/api/soc/metrics/ingest)
+# Works cleanly on both Wazuh 5.0 and 4.x without custom Engine decoders.
+ENV_FILE="${PACE_METRICS_ENV:-/etc/pace-metrics.env}"
+read_env_key() {
+  local key="$1" line value
+  [ -r "$ENV_FILE" ] || return 0
+  line="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 || true)"
+  value="${line#*=}"
+  value="${value%$'\r'}"
+  if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+    value="${value:1:${#value}-2}"
+  elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
+}
+
+PACE_METRICS_URL="${PACE_METRICS_URL:-$(read_env_key PACE_METRICS_URL)}"
+PACE_METRICS_TOKEN="${PACE_METRICS_TOKEN:-$(read_env_key PACE_METRICS_TOKEN)}"
+CLIENT_KEYS="${WAZUH_CLIENT_KEYS:-/var/ossec/etc/client.keys}"
+
+agent_id=""
+agent_name=""
+if [ -r "$CLIENT_KEYS" ]; then
+  read -r agent_id agent_name _ < <(awk 'NF >= 2 { print $1, $2; exit }' "$CLIENT_KEYS" || true)
+fi
+agent_id="$(printf '%s' "${agent_id:-}" | tr -cd '0-9')"
+agent_name="$(printf '%s' "${agent_name:-}" | tr -d '\000-\037\177')"
+agent_name="${agent_name//\\/\\\\}"
+agent_name="${agent_name//\"/\\\"}"
+
+if [ -n "$PACE_METRICS_URL" ] && [ -n "$PACE_METRICS_TOKEN" ] && [ -n "$agent_id" ] && command -v curl >/dev/null 2>&1; then
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  payload="$(printf '{"agentId":"%s","agentName":"%s","hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}' \
+    "$agent_id" "$agent_name" "$host" "$cpu" "$memory" "$storage" "$ts")"
+  if [ "${PACE_METRICS_STRICT:-0}" = "1" ]; then
+    curl -fsS --tlsv1.2 -m 10 -X POST \
+      -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
+      -H "Content-Type: application/json" \
+      --data-binary "$payload" \
+      "$PACE_METRICS_URL" >/dev/null
+  else
+    curl -fsS --tlsv1.2 -m 5 -X POST \
+      -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
+      -H "Content-Type: application/json" \
+      --data-binary "$payload" \
+      "$PACE_METRICS_URL" >/dev/null 2>&1 || true
+  fi
+fi
