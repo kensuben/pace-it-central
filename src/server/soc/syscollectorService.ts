@@ -1,7 +1,28 @@
+import { readFile, statfs } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+
 import { isValidAgentId } from "@/lib/security";
 
 import { ALERT_INDEX, indexerSearch } from "./indexerClient";
-import { listAgents, mapWithConcurrency, wazuhFetch, type WazuhAgent, type WazuhList } from "./wazuhClient";
+import {
+  getWazuhManagerSettings,
+  listAgents,
+  mapWithConcurrency,
+  wazuhFetch,
+  type WazuhAgent,
+  type WazuhList,
+} from "./wazuhClient";
+
+export const METRICS_RULE_IDS = ["100010", "100011", "100012", "100013", "100014", "100015", "100016"] as const;
+const ALLOWED_RANGES = new Set(["15m", "1h", "6h", "12h", "24h"]);
+const COHOSTED_HOSTS = new Set(["wazuh.manager", "localhost", "127.0.0.1", "::1"]);
+
+export interface MetricsHistoryPoint {
+  timestamp: string;
+  cpu: number | null;
+  memory: number | null;
+  storage: number | null;
+}
 
 export interface AgentMetrics {
   agentId: string;
@@ -10,23 +31,43 @@ export interface AgentMetrics {
   cpu: number | null;
   memory: number | null;
   storage: number | null;
-  source: "indexer" | "syscollector" | "unavailable";
+  timestamp?: string | null;
+  source: "indexer" | "host" | "syscollector" | "unavailable";
 }
 
 type Values = Pick<AgentMetrics, "cpu" | "memory" | "storage">;
+type TimedValues = Values & { timestamp: string | null };
 type Raw = Partial<Record<keyof Values, string | number>>;
+type MetricsHit = {
+  "@timestamp"?: string;
+  timestamp?: string;
+  agent?: { id?: string };
+  data?: Raw & { soc_metrics?: Raw };
+};
 
 function percent(value: unknown): number | null {
   const n = Number.parseFloat(String(value ?? ""));
-  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 10) / 10 : null;
 }
 
-async function indexerMetrics(agentId?: string): Promise<Map<string, Values>> {
-  const found = new Map<string, Values>();
+function extractMetrics(source: MetricsHit): Values {
+  const data: Raw = { ...source.data?.soc_metrics, ...source.data };
+  return {
+    cpu: percent(data.cpu),
+    memory: percent(data.memory),
+    storage: percent(data.storage),
+  };
+}
+
+async function indexerMetrics(agentId?: string): Promise<Map<string, TimedValues>> {
+  const found = new Map<string, TimedValues>();
   try {
-    const filter: object[] = [{ term: { "rule.id": "100010" } }, { range: { "@timestamp": { gte: "now-24h" } } }];
+    const filter: object[] = [
+      { terms: { "rule.id": [...METRICS_RULE_IDS] } },
+      { range: { "@timestamp": { gte: "now-24h" } } },
+    ];
     if (agentId) filter.push({ term: { "agent.id": agentId } });
-    const response = await indexerSearch<{ agent?: { id?: string }; data?: Raw & { soc_metrics?: Raw } }>(ALERT_INDEX, {
+    const response = await indexerSearch<MetricsHit>(ALERT_INDEX, {
       size: agentId ? 1 : 500,
       sort: [{ "@timestamp": "desc" }],
       query: { bool: { filter } },
@@ -34,13 +75,134 @@ async function indexerMetrics(agentId?: string): Promise<Map<string, Values>> {
     for (const { _source } of response.hits?.hits ?? []) {
       const id = _source.agent?.id;
       if (!id || found.has(id)) continue;
-      const data: Raw = { ..._source.data?.soc_metrics, ..._source.data };
-      found.set(id, { cpu: percent(data.cpu), memory: percent(data.memory), storage: percent(data.storage) });
+      const values = extractMetrics(_source);
+      const timestamp = _source["@timestamp"] ?? _source.timestamp ?? null;
+      found.set(id, { ...values, timestamp });
     }
   } catch {
-    // Indexer unavailable: the Manager inventory below is the fallback.
+    // Indexer unavailable: co-hosted host or Manager inventory is the fallback.
   }
   return found;
+}
+
+export async function getAgentMetricsHistory(
+  agentId: string,
+  range = "1h",
+  limit = 60,
+): Promise<MetricsHistoryPoint[]> {
+  if (!isValidAgentId(agentId)) throw new Error("Invalid agent ID.");
+  const safeRange = ALLOWED_RANGES.has(range) ? range : "1h";
+  const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit) || 60));
+  try {
+    const response = await indexerSearch<MetricsHit>(ALERT_INDEX, {
+      size: safeLimit,
+      sort: [{ "@timestamp": "desc" }],
+      query: {
+        bool: {
+          filter: [
+            { terms: { "rule.id": [...METRICS_RULE_IDS] } },
+            { term: { "agent.id": agentId } },
+            { range: { "@timestamp": { gte: `now-${safeRange}` } } },
+          ],
+        },
+      },
+    });
+    const seen = new Set<string>();
+    const points: MetricsHistoryPoint[] = [];
+    for (const { _source } of response.hits?.hits ?? []) {
+      const timestamp = _source["@timestamp"] ?? _source.timestamp;
+      if (!timestamp || Number.isNaN(Date.parse(timestamp)) || seen.has(timestamp)) continue;
+      const values = extractMetrics(_source);
+      if (values.cpu === null && values.memory === null && values.storage === null) continue;
+      seen.add(timestamp);
+      points.push({ timestamp, ...values });
+    }
+    return points.reverse();
+  } catch {
+    return [];
+  }
+}
+
+export interface LinuxCpuSample {
+  total: number;
+  idle: number;
+}
+
+let prevCpuSample: LinuxCpuSample | null = null;
+
+export function resetLocalCpuSnapshot(): void {
+  prevCpuSample = null;
+}
+
+export function parseLinuxCpuStat(text: string): LinuxCpuSample | null {
+  const match = /^cpu\s+(.+)$/m.exec(text);
+  if (!match) return null;
+  const fields = match[1]
+    .trim()
+    .split(/\s+/)
+    .slice(0, 8)
+    .map((part) => Number(part));
+  if (fields.length < 4 || fields.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  const total = fields.reduce((sum, n) => sum + n, 0);
+  const idle = (fields[3] ?? 0) + (fields[4] ?? 0);
+  return total > 0 ? { total, idle } : null;
+}
+
+export function parseLinuxMeminfo(text: string): number | null {
+  const totalMatch = /^MemTotal:\s+(\d+)/m.exec(text);
+  const availMatch = /^MemAvailable:\s+(\d+)/m.exec(text);
+  if (!totalMatch || !availMatch) return null;
+  const total = Number(totalMatch[1]);
+  const available = Number(availMatch[1]);
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(available)) return null;
+  return percent(((total - available) / total) * 100);
+}
+
+async function isCoHostedManager(): Promise<boolean> {
+  try {
+    const settings = await getWazuhManagerSettings();
+    if (!settings?.url) return false;
+    const host = new URL(settings.url).hostname.toLowerCase();
+    return COHOSTED_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+async function readCoHostedManagerMetrics(): Promise<TimedValues | null> {
+  if (process.platform !== "linux") return null;
+  if (!(await isCoHostedManager())) return null;
+  try {
+    const [stat1Text, memText, fsStats] = await Promise.all([
+      readFile("/proc/stat", "utf8"),
+      readFile("/proc/meminfo", "utf8"),
+      statfs("/"),
+    ]);
+    let sample1 = prevCpuSample;
+    let sample2 = parseLinuxCpuStat(stat1Text);
+    if (!sample1 && sample2) {
+      sample1 = sample2;
+      await delay(150);
+      sample2 = parseLinuxCpuStat(await readFile("/proc/stat", "utf8"));
+    }
+    let cpu: number | null = null;
+    if (sample1 && sample2 && sample2.total > sample1.total) {
+      const totalDelta = sample2.total - sample1.total;
+      const idleDelta = Math.max(0, sample2.idle - sample1.idle);
+      cpu = percent(((totalDelta - idleDelta) / totalDelta) * 100);
+    }
+    if (sample2) prevCpuSample = sample2;
+
+    const memory = parseLinuxMeminfo(memText);
+    const freeBlocks = fsStats.bavail ?? fsStats.bfree;
+    const storage =
+      fsStats.blocks > 0 ? percent(((fsStats.blocks - freeBlocks) / fsStats.blocks) * 100) : null;
+
+    if (cpu === null && memory === null && storage === null) return null;
+    return { cpu, memory, storage, timestamp: new Date().toISOString() };
+  } catch {
+    return null;
+  }
 }
 
 interface Hardware {
@@ -61,17 +223,17 @@ async function firstItem<T>(path: string): Promise<T | null> {
 }
 
 function usedPercent(total?: number, free?: number): number | null {
-  return total && free !== undefined ? percent(Math.round(((total - free) / total) * 100)) : null;
+  return total && free !== undefined ? percent(((total - free) / total) * 100) : null;
 }
 
-async function inventoryMetrics(agentId: string): Promise<Values> {
+async function inventoryMetrics(agentId: string): Promise<TimedValues> {
   const os = await firstItem<Hardware>(`/syscollector/${agentId}/os`);
   const hw = await firstItem<Hardware>(`/syscollector/${agentId}/hardware`);
   const memory =
     percent(hw?.ram?.usage ?? hw?.ram_usage) ??
     usedPercent(hw?.ram?.total ?? hw?.ram_total ?? os?.ram_total, hw?.ram?.free ?? hw?.ram_free ?? os?.ram_free);
   // Inventory has no CPU utilisation; report it as unknown rather than inventing one.
-  return { cpu: null, memory, storage: usedPercent(hw?.disk_total, hw?.disk_free) };
+  return { cpu: null, memory, storage: usedPercent(hw?.disk_total, hw?.disk_free), timestamp: null };
 }
 
 export async function getAgentMetrics(agentId?: string): Promise<AgentMetrics[]> {
@@ -89,14 +251,35 @@ export async function getAgentMetrics(agentId?: string): Promise<AgentMetrics[]>
     5,
     async (agent) => {
       const fromIndex = indexed.get(agent.id);
-      const values = fromIndex ?? (await inventoryMetrics(agent.id));
+      if (fromIndex) {
+        return {
+          agentId: agent.id,
+          agentName: agent.name || null,
+          agentIp: agent.ip ?? null,
+          ...fromIndex,
+          source: "indexer",
+        };
+      }
+      if (agent.id === "000") {
+        const host = await readCoHostedManagerMetrics();
+        if (host) {
+          return {
+            agentId: agent.id,
+            agentName: agent.name || null,
+            agentIp: agent.ip ?? null,
+            ...host,
+            source: "host",
+          };
+        }
+      }
+      const values = await inventoryMetrics(agent.id);
       const empty = values.cpu === null && values.memory === null && values.storage === null;
       return {
         agentId: agent.id,
         agentName: agent.name || null,
         agentIp: agent.ip ?? null,
         ...values,
-        source: empty ? "unavailable" : fromIndex ? "indexer" : "syscollector",
+        source: empty ? "unavailable" : "syscollector",
       };
     },
   );

@@ -1,0 +1,161 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const indexerSearchMock = vi.fn();
+const listAgentsMock = vi.fn();
+const wazuhFetchMock = vi.fn();
+const getWazuhManagerSettingsMock = vi.fn();
+
+vi.mock("@/server/soc/indexerClient", () => ({
+  ALERT_INDEX: "wazuh-alerts-*",
+  indexerSearch: (...args: unknown[]) => indexerSearchMock(...args),
+}));
+
+vi.mock("@/server/soc/wazuhClient", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/server/soc/wazuhClient")>();
+  return {
+    ...original,
+    listAgents: (...args: unknown[]) => listAgentsMock(...args),
+    wazuhFetch: (...args: unknown[]) => wazuhFetchMock(...args),
+    getWazuhManagerSettings: (...args: unknown[]) => getWazuhManagerSettingsMock(...args),
+  };
+});
+
+import {
+  getAgentMetrics,
+  getAgentMetricsHistory,
+  METRICS_RULE_IDS,
+  parseLinuxCpuStat,
+  parseLinuxMeminfo,
+} from "@/server/soc/syscollectorService";
+
+describe("Linux host metric parsers", () => {
+  it("parses /proc/stat CPU totals and idle+iowait", () => {
+    const stat = "cpu  100 20 30 500 40 5 5 0 0 0\ncpu0 50 10 15 250 20 2 3 0 0 0\n";
+    expect(parseLinuxCpuStat(stat)).toEqual({ total: 700, idle: 540 });
+    expect(parseLinuxCpuStat("intr 1234\n")).toBeNull();
+  });
+
+  it("parses /proc/meminfo used percentage", () => {
+    const mem = "MemTotal:       16000000 kB\nMemFree:         2000000 kB\nMemAvailable:    4000000 kB\n";
+    expect(parseLinuxMeminfo(mem)).toBe(75);
+    expect(parseLinuxMeminfo("MemFree: 1000 kB\n")).toBeNull();
+  });
+});
+
+describe("syscollectorService metrics", () => {
+  beforeEach(() => {
+    indexerSearchMock.mockReset();
+    listAgentsMock.mockReset();
+    wazuhFetchMock.mockReset();
+    getWazuhManagerSettingsMock.mockReset().mockResolvedValue(null);
+  });
+
+  it("queries all METRICS_RULE_IDS (100010-100016) and returns nested soc_metrics from critical alerts", async () => {
+    indexerSearchMock.mockResolvedValueOnce({
+      hits: {
+        hits: [
+          {
+            _source: {
+              "@timestamp": "2026-12-28T03:00:00Z",
+              agent: { id: "001" },
+              data: {
+                soc_metrics: { cpu: 97.4, memory: 62.5, storage: 48 },
+              },
+            },
+          },
+        ],
+      },
+    });
+    listAgentsMock.mockResolvedValueOnce([{ id: "001", name: "ubwsrv-01-2224", ip: "192.168.250.24" }]);
+
+    const [metric] = await getAgentMetrics("001");
+    expect(indexerSearchMock).toHaveBeenCalledWith(
+      "wazuh-alerts-*",
+      expect.objectContaining({
+        query: {
+          bool: {
+            filter: expect.arrayContaining([
+              { terms: { "rule.id": [...METRICS_RULE_IDS] } },
+              { term: { "agent.id": "001" } },
+            ]),
+          },
+        },
+      }),
+    );
+    expect(metric).toEqual({
+      agentId: "001",
+      agentName: "ubwsrv-01-2224",
+      agentIp: "192.168.250.24",
+      cpu: 97.4,
+      memory: 62.5,
+      storage: 48,
+      timestamp: "2026-12-28T03:00:00Z",
+      source: "indexer",
+    });
+  });
+
+  it("falls back to Syscollector RAM usage when Indexer has no hits", async () => {
+    indexerSearchMock.mockResolvedValueOnce({ hits: { hits: [] } });
+    listAgentsMock.mockResolvedValueOnce([{ id: "002", name: "ubwsrv-02-2225", ip: "192.168.250.25" }]);
+    wazuhFetchMock
+      .mockResolvedValueOnce({ data: { affected_items: [{}] } })
+      .mockResolvedValueOnce({ data: { affected_items: [{ ram: { usage: 28 } }] } });
+
+    const [metric] = await getAgentMetrics("002");
+    expect(metric).toEqual({
+      agentId: "002",
+      agentName: "ubwsrv-02-2225",
+      agentIp: "192.168.250.25",
+      cpu: null,
+      memory: 28,
+      storage: null,
+      timestamp: null,
+      source: "syscollector",
+    });
+  });
+
+  it("returns chronological deduplicated history and filters invalid entries", async () => {
+    indexerSearchMock.mockResolvedValueOnce({
+      hits: {
+        hits: [
+          {
+            _source: {
+              "@timestamp": "2026-12-28T03:02:00Z",
+              data: { soc_metrics: { cpu: 25, memory: 42, storage: 50 } },
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "2026-12-28T03:02:00Z",
+              data: { soc_metrics: { cpu: 99, memory: 99, storage: 99 } },
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "2026-12-28T03:01:30Z",
+              data: {},
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "not-a-date",
+              data: { soc_metrics: { cpu: 10, memory: 10, storage: 10 } },
+            },
+          },
+          {
+            _source: {
+              "@timestamp": "2026-12-28T03:01:00Z",
+              data: { soc_metrics: { cpu: 18, memory: 40, storage: 50 } },
+            },
+          },
+        ],
+      },
+    });
+
+    const history = await getAgentMetricsHistory("001", "1h", 60);
+    expect(history).toEqual([
+      { timestamp: "2026-12-28T03:01:00Z", cpu: 18, memory: 40, storage: 50 },
+      { timestamp: "2026-12-28T03:02:00Z", cpu: 25, memory: 42, storage: 50 },
+    ]);
+  });
+});
