@@ -73,14 +73,18 @@ if [ -n "$PACE_METRICS_URL" ] && [ -n "$PACE_METRICS_TOKEN" ] && [ -n "$agent_id
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   payload="$(printf '{"agentId":"%s","agentName":"%s","hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}' \
     "$agent_id" "$agent_name" "$host" "$cpu" "$memory" "$storage" "$ts")"
+  curl_tls_args=()
+  case "$PACE_METRICS_URL" in
+    https://*) curl_tls_args=(--proto '=https' --proto-redir '=https' --tlsv1.2) ;;
+  esac
   if [ "${PACE_METRICS_STRICT:-0}" = "1" ]; then
-    curl -fsS --tlsv1.2 -m 10 -X POST \
+    curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 10 -X POST \
       -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
       -H "Content-Type: application/json" \
       --data-binary "$payload" \
       "$PACE_METRICS_URL" >/dev/null
   else
-    curl -fsS --tlsv1.2 -m 5 -X POST \
+    curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 5 -X POST \
       -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
       -H "Content-Type: application/json" \
       --data-binary "$payload" \

@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { getPrismaClient } from "@/server/db/client";
 import { getAlertSourceAdapter } from "@/server/soc/alertSources";
+import { checkStaleHostMetrics } from "@/server/soc/hostHealthAlertService";
 import { ingestAlerts, pruneOldNoiseAlerts, releaseStaleClaims, triageAlert } from "@/server/soc/vigilEngine";
 import { mapWithConcurrency } from "@/server/soc/wazuhClient";
 
@@ -19,8 +20,10 @@ const BATCH_SIZE = parseClampedInt(process.env.SOC_TRIAGE_BATCH_SIZE, 25, 1, 100
 const CONCURRENCY = parseClampedInt(process.env.SOC_TRIAGE_CONCURRENCY, 4, 1, 10);
 const RETENTION_DAYS = parseClampedInt(process.env.SOC_ALERT_RETENTION_DAYS, 30, 0, 3650);
 const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const HEALTH_CHECK_INTERVAL_MS = 60_000;
 
 let lastPrunedAt = 0;
+let lastHealthCheckAt = 0;
 
 async function pollSources() {
   const prisma = getPrismaClient();
@@ -70,6 +73,14 @@ async function tick() {
       pruned = await pruneOldNoiseAlerts(RETENTION_DAYS);
     } catch (error) {
       console.error("SOC noise alert retention prune failed", error);
+    }
+  }
+  if (Date.now() - lastHealthCheckAt >= HEALTH_CHECK_INTERVAL_MS) {
+    lastHealthCheckAt = Date.now();
+    try {
+      await checkStaleHostMetrics();
+    } catch (error) {
+      console.error("SOC host health check failed", error);
     }
   }
   if (inserted || triaged || failed || released || pruned) {

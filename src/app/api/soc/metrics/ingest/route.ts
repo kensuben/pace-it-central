@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isValidAgentId } from "@/lib/security";
 import { AppError } from "@/server/errors";
 import { apiCreated } from "@/server/http/apiResponse";
+import { evaluateMetricSampleThresholds } from "@/server/soc/hostHealthAlertService";
 import {
   recordAgentMetricSample,
   verifyMetricsIngestBearer,
@@ -55,6 +56,7 @@ export function POST(request: Request) {
     }
 
     const body = await parseBody(request, ingestSchema);
+    const sampledAt = parseSampledAt(body.timestamp);
     const row = await recordAgentMetricSample({
       agentId: body.agentId,
       agentName: body.agentName ?? null,
@@ -62,8 +64,18 @@ export function POST(request: Request) {
       cpu: body.cpu ?? null,
       memory: body.memory ?? null,
       storage: body.storage ?? null,
-      sampledAt: parseSampledAt(body.timestamp),
+      sampledAt,
     });
+
+    void evaluateMetricSampleThresholds({
+      agentId: body.agentId,
+      agentName: body.agentName ?? null,
+      hostname: body.hostname ?? null,
+      cpu: body.cpu ?? null,
+      memory: body.memory ?? null,
+      storage: body.storage ?? null,
+      sampledAt,
+    }).catch(() => undefined);
 
     return apiCreated({
       recorded: true,

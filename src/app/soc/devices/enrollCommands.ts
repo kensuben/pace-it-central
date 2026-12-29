@@ -407,6 +407,104 @@ export interface MetricsCollectorOptions {
 const INGEST_URL_PATTERN = /^https?:\/\/[A-Za-z0-9._:/-]+$/;
 const INGEST_TOKEN_PATTERN = /^[A-Za-z0-9._~+/=-]{16,256}$/;
 
+/** Embedded copy of infra/wazuh/metrics-collector.sh (LF line endings) to avoid fetching remote main at install time. */
+export const METRICS_COLLECTOR_SCRIPT: string = [
+  "#!/usr/bin/env bash",
+  "# Prints one marked JSON line (SOC_METRICS {...}) of CPU, memory and root-disk usage for the Wazuh command wodle.",
+  "# If any value cannot be measured it prints nothing and exits non-zero: no made-up numbers.",
+  "set -euo pipefail",
+  "export LC_ALL=C",
+  "",
+  "PROC_ROOT=\"${PROC_ROOT:-/proc}\"",
+  "",
+  "# Prints \"<total> <idle>\" jiffies. Guest time is already included in user/nice.",
+  "cpu_sample() {",
+  "  awk '/^cpu / { total = 0; for (i = 2; i <= 9 && i <= NF; i++) total += $i; printf \"%.0f %.0f\\n\", total, $5 + $6; exit }' \"$PROC_ROOT/stat\"",
+  "}",
+  "",
+  "read -r total1 idle1 <<<\"$(cpu_sample)\"",
+  "sleep 0.5",
+  "read -r total2 idle2 <<<\"$(cpu_sample)\"",
+  "cpu=$(awk -v t=\"$((total2 - total1))\" -v i=\"$((idle2 - idle1))\" \\",
+  "  'BEGIN { if (t <= 0) exit 1; v = 100 * (t - i) / t; if (v < 0) v = 0; if (v > 100) v = 100; printf \"%.1f\", v }')",
+  "",
+  "memory=$(awk '/^MemTotal:/ { total = $2 } /^MemAvailable:/ { available = $2; seen = 1 }",
+  "  END { if (total <= 0 || !seen) exit 1; printf \"%.1f\", 100 * (total - available) / total }' \"$PROC_ROOT/meminfo\")",
+  "",
+  "# Count from the right: filesystem names may contain spaces.",
+  "storage=$(df -P / | awk 'NR == 2 { v = $(NF - 1); sub(/%$/, \"\", v); print v }')",
+  "",
+  "for value in \"$cpu\" \"$memory\" \"$storage\"; do",
+  "  if ! [[ $value =~ ^([0-9]{1,2}(\\.[0-9]+)?|100(\\.0+)?)$ ]]; then",
+  "    echo \"metrics-collector: could not read a numeric value\" >&2",
+  "    exit 1",
+  "  fi",
+  "done",
+  "",
+  "# JSON escaping: drop control characters, then escape backslashes and quotes.",
+  "host=$(hostname | tr -d '\\000-\\037\\177')",
+  "host=${host//\\\\/\\\\\\\\}",
+  "host=${host//\\\"/\\\\\\\"}",
+  "",
+  "printf 'SOC_METRICS {\"soc_metrics\":{\"hostname\":\"%s\",\"cpu\":%s,\"memory\":%s,\"storage\":%s,\"timestamp\":\"%s\"}}\\n' \\",
+  "  \"$host\" \"$cpu\" \"$memory\" \"$storage\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"",
+  "",
+  "# Optional direct HTTPS push to PACE IT Central (/api/soc/metrics/ingest)",
+  "# Works cleanly on both Wazuh 5.0 and 4.x without custom Engine decoders.",
+  "ENV_FILE=\"${PACE_METRICS_ENV:-/etc/pace-metrics.env}\"",
+  "read_env_key() {",
+  "  local key=\"$1\" line value",
+  "  [ -r \"$ENV_FILE\" ] || return 0",
+  "  line=\"$(grep -E \"^${key}=\" \"$ENV_FILE\" | tail -n 1 || true)\"",
+  "  value=\"${line#*=}\"",
+  "  value=\"${value%$'\\r'}\"",
+  "  if [[ \"$value\" == \\\"*\\\" && \"$value\" == *\\\" ]]; then",
+  "    value=\"${value:1:${#value}-2}\"",
+  "  elif [[ \"$value\" == \\'*\\' && \"$value\" == *\\' ]]; then",
+  "    value=\"${value:1:${#value}-2}\"",
+  "  fi",
+  "  printf '%s' \"$value\"",
+  "}",
+  "",
+  "PACE_METRICS_URL=\"${PACE_METRICS_URL:-$(read_env_key PACE_METRICS_URL)}\"",
+  "PACE_METRICS_TOKEN=\"${PACE_METRICS_TOKEN:-$(read_env_key PACE_METRICS_TOKEN)}\"",
+  "CLIENT_KEYS=\"${WAZUH_CLIENT_KEYS:-/var/ossec/etc/client.keys}\"",
+  "",
+  "agent_id=\"\"",
+  "agent_name=\"\"",
+  "if [ -r \"$CLIENT_KEYS\" ]; then",
+  "  read -r agent_id agent_name _ < <(awk 'NF >= 2 { print $1, $2; exit }' \"$CLIENT_KEYS\" || true)",
+  "fi",
+  "agent_id=\"$(printf '%s' \"${agent_id:-}\" | tr -cd '0-9')\"",
+  "agent_name=\"$(printf '%s' \"${agent_name:-}\" | tr -d '\\000-\\037\\177')\"",
+  "agent_name=\"${agent_name//\\\\/\\\\\\\\}\"",
+  "agent_name=\"${agent_name//\\\"/\\\\\\\"}\"",
+  "",
+  "if [ -n \"$PACE_METRICS_URL\" ] && [ -n \"$PACE_METRICS_TOKEN\" ] && [ -n \"$agent_id\" ] && command -v curl >/dev/null 2>&1; then",
+  "  ts=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"",
+  "  payload=\"$(printf '{\"agentId\":\"%s\",\"agentName\":\"%s\",\"hostname\":\"%s\",\"cpu\":%s,\"memory\":%s,\"storage\":%s,\"timestamp\":\"%s\"}' \\",
+  "    \"$agent_id\" \"$agent_name\" \"$host\" \"$cpu\" \"$memory\" \"$storage\" \"$ts\")\"",
+  "  curl_tls_args=()",
+  "  case \"$PACE_METRICS_URL\" in",
+  "    https://*) curl_tls_args=(--proto '=https' --proto-redir '=https' --tlsv1.2) ;;",
+  "  esac",
+  "  if [ \"${PACE_METRICS_STRICT:-0}\" = \"1\" ]; then",
+  "    curl -fsS ${curl_tls_args[@]+\"${curl_tls_args[@]}\"} -m 10 -X POST \\",
+  "      -H \"Authorization: Bearer ${PACE_METRICS_TOKEN}\" \\",
+  "      -H \"Content-Type: application/json\" \\",
+  "      --data-binary \"$payload\" \\",
+  "      \"$PACE_METRICS_URL\" >/dev/null",
+  "  else",
+  "    curl -fsS ${curl_tls_args[@]+\"${curl_tls_args[@]}\"} -m 5 -X POST \\",
+  "      -H \"Authorization: Bearer ${PACE_METRICS_TOKEN}\" \\",
+  "      -H \"Content-Type: application/json\" \\",
+  "      --data-binary \"$payload\" \\",
+  "      \"$PACE_METRICS_URL\" >/dev/null 2>&1 || true",
+  "  fi",
+  "fi",
+  "",
+].join("\n");
+
 /** Optional PACE Linux host metrics collector setup (direct 1-minute HTTPS push + SOC_METRICS stdout). */
 export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions): string | null {
   const ingestUrl = options?.ingestUrl?.trim() || undefined;
@@ -414,8 +512,29 @@ export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions):
   if (ingestUrl && !INGEST_URL_PATTERN.test(ingestUrl)) return null;
   if (ingestToken && !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
 
-  const hasDirectIngest = Boolean(ingestUrl && ingestToken);
+  const hasDirectIngest = Boolean(ingestUrl);
   const scriptPath = "/tmp/pace-metrics-collector-install.sh";
+  const envWriteBlock = ingestToken
+    ? [
+        'cat << \'PACE_ENV_EOF\' > "$WORK/pace-metrics.env"',
+        `PACE_METRICS_URL=${ingestUrl}`,
+        `PACE_METRICS_TOKEN=${ingestToken}`,
+        "PACE_ENV_EOF",
+      ]
+    : [
+        'if [ -n "${PACE_METRICS_TOKEN_FILE:-}" ]; then',
+        '  [ "$(stat -c \'%u %a\' "$PACE_METRICS_TOKEN_FILE")" = "0 600" ] || die "PACE_METRICS_TOKEN_FILE must be owned by root with mode 600."',
+        '  PACE_METRICS_TOKEN=$(<"$PACE_METRICS_TOKEN_FILE")',
+        "else",
+        '  read -rsp "PACE metrics ingest token: " PACE_METRICS_TOKEN </dev/tty; echo',
+        "fi",
+        '[ -n "$PACE_METRICS_TOKEN" ] || die "Metrics ingest token is empty."',
+        'case "$PACE_METRICS_TOKEN" in *$\'\\n\'*|*$\'\\r\'*) die "Metrics ingest token must not contain newlines." ;; esac',
+        `PACE_METRICS_URL='${ingestUrl}'`,
+        'printf \'PACE_METRICS_URL=%s\\nPACE_METRICS_TOKEN=%s\\n\' "$PACE_METRICS_URL" "$PACE_METRICS_TOKEN" > "$WORK/pace-metrics.env"',
+        "unset PACE_METRICS_TOKEN",
+      ];
+
   const body = [
     'echo "[1/4] Checking prerequisites..."',
     '[ "$(id -u)" -eq 0 ] || die "Run this script as root or via sudo."',
@@ -423,18 +542,17 @@ export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions):
     'command -v curl >/dev/null || die "curl is required. Install curl and re-run."',
     'echo "[2/4] Preparing /var/ossec/wodles..."',
     "install -d -o root -g wazuh -m 750 /var/ossec/wodles",
-    'echo "[3/4] Downloading and validating metrics-collector.sh..."',
+    'echo "[3/4] Writing and validating embedded metrics-collector.sh..."',
     'WORK="$(mktemp -d)"',
-    'curl -fsSL --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 https://raw.githubusercontent.com/kensuben/pace-it-central/main/infra/wazuh/metrics-collector.sh -o "$WORK/metrics-collector.sh"',
-    '[ -s "$WORK/metrics-collector.sh" ] && [ "$(head -n 1 "$WORK/metrics-collector.sh")" = "#!/usr/bin/env bash" ] || die "Downloaded metrics-collector.sh is empty or invalid."',
+    'cat << \'PACE_COLLECTOR_SCRIPT_EOF\' > "$WORK/metrics-collector.sh"',
+    METRICS_COLLECTOR_SCRIPT.trimEnd(),
+    "PACE_COLLECTOR_SCRIPT_EOF",
+    '[ -s "$WORK/metrics-collector.sh" ] && [ "$(head -n 1 "$WORK/metrics-collector.sh")" = "#!/usr/bin/env bash" ] || die "Embedded metrics-collector.sh is empty or invalid."',
     'install -o root -g wazuh -m 750 "$WORK/metrics-collector.sh" /var/ossec/wodles/metrics-collector.sh',
     ...(hasDirectIngest
       ? [
           '[ -s /var/ossec/etc/client.keys ] || die "/var/ossec/etc/client.keys is empty. Ensure the agent is enrolled (Step 1) first."',
-          'cat << \'PACE_ENV_EOF\' > "$WORK/pace-metrics.env"',
-          `PACE_METRICS_URL=${ingestUrl}`,
-          `PACE_METRICS_TOKEN=${ingestToken}`,
-          "PACE_ENV_EOF",
+          ...envWriteBlock,
           'install -o root -g wazuh -m 640 "$WORK/pace-metrics.env" /etc/pace-metrics.env',
           'cat << \'PACE_SVC_EOF\' > /etc/systemd/system/pace-metrics.service',
           "[Unit]",
@@ -444,6 +562,21 @@ export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions):
           "",
           "[Service]",
           "Type=oneshot",
+          "User=wazuh",
+          "Group=wazuh",
+          "NoNewPrivileges=yes",
+          "ProtectSystem=strict",
+          "ProtectHome=yes",
+          "PrivateTmp=yes",
+          "PrivateDevices=yes",
+          "ProtectKernelTunables=yes",
+          "ProtectKernelModules=yes",
+          "ProtectControlGroups=yes",
+          "RestrictSUIDSGID=yes",
+          "LockPersonality=yes",
+          "CapabilityBoundingSet=",
+          "RestrictAddressFamilies=AF_INET AF_INET6",
+          "ReadOnlyPaths=/var/ossec/etc/client.keys /etc/pace-metrics.env",
           "ExecStart=/var/ossec/wodles/metrics-collector.sh",
           "PACE_SVC_EOF",
           'cat << \'PACE_TMR_EOF\' > /etc/systemd/system/pace-metrics.timer',
@@ -462,7 +595,7 @@ export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions):
           "systemctl daemon-reload",
           "systemctl enable --now pace-metrics.timer",
           'echo "[4/4] Verifying SOC_METRICS output and live delivery to PACE IT Central..."',
-          'OUTPUT="$(PACE_METRICS_STRICT=1 /var/ossec/wodles/metrics-collector.sh)"',
+          'OUTPUT="$(su -s /bin/bash wazuh -c \'PACE_METRICS_STRICT=1 /var/ossec/wodles/metrics-collector.sh\')"',
           'case "$OUTPUT" in',
           '  "SOC_METRICS "*)',
           '    echo "[OK] Verified & delivered metrics to PACE IT Central: $OUTPUT"',
@@ -495,8 +628,31 @@ export function linuxMetricsCollectorCommand(options?: MetricsCollectorOptions):
 export function windowsMetricsCollectorCommand(options?: MetricsCollectorOptions): string | null {
   const ingestUrl = options?.ingestUrl?.trim() || undefined;
   const ingestToken = options?.ingestToken?.trim() || undefined;
-  if (!ingestUrl || !ingestToken) return null;
-  if (!INGEST_URL_PATTERN.test(ingestUrl) || !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
+  if (!ingestUrl) return null;
+  if (!INGEST_URL_PATTERN.test(ingestUrl)) return null;
+  if (ingestToken && !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
+
+  const tokenPromptBlock = ingestToken
+    ? []
+    : [
+        '$secureToken = Read-Host -Prompt "PACE metrics ingest token" -AsSecureString',
+        "$tokenBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)",
+        "try {",
+        "  $ingestToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenBstr)",
+        "} finally {",
+        "  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenBstr)",
+        "}",
+        'if ([string]::IsNullOrWhiteSpace($ingestToken)) { throw "Metrics ingest token cannot be empty." }',
+        "if ($ingestToken -notmatch '^[A-Za-z0-9._~+/=-]{16,256}$') { throw \"Metrics ingest token contains invalid characters.\" }",
+      ];
+
+  const collectorTokenLine = ingestToken
+    ? `$ingestToken = '${ingestToken}'`
+    : "$ingestToken = '__PACE_METRICS_TOKEN__'";
+
+  const collectorFooter = ingestToken
+    ? "'@"
+    : "'@.Replace('__PACE_METRICS_TOKEN__', $ingestToken)";
 
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -509,6 +665,7 @@ export function windowsMetricsCollectorCommand(options?: MetricsCollectorOptions
     "if (-not (Test-Path $keysPath) -or ((Get-Item $keysPath).Length -eq 0)) {",
     '  throw "Wazuh agent is not enrolled yet ($keysPath missing/empty). Run Step 1 FIRST."',
     "}",
+    ...tokenPromptBlock,
     'Write-Host "[2/4] Writing pace-metrics.ps1 collector script..."',
     "$scriptDir = 'C:\\Program Files (x86)\\ossec-agent'",
     "$scriptPath = Join-Path $scriptDir 'pace-metrics.ps1'",
@@ -517,7 +674,7 @@ export function windowsMetricsCollectorCommand(options?: MetricsCollectorOptions
     "$ErrorActionPreference = 'Stop'",
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
     `$ingestUrl = '${ingestUrl}'`,
-    `$ingestToken = '${ingestToken}'`,
+    collectorTokenLine,
     "$keysPath = 'C:\\Program Files (x86)\\ossec-agent\\client.keys'",
     "$firstLine = (Get-Content $keysPath | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -First 1)",
     "if (-not $firstLine) { if ($Strict) { throw 'client.keys is empty.' }; exit 0 }",
@@ -550,8 +707,12 @@ export function windowsMetricsCollectorCommand(options?: MetricsCollectorOptions
     "} catch {",
     "  if ($Strict) { throw $_ }",
     "}",
-    "'@",
+    collectorFooter,
+    "New-Item -ItemType File -Path $scriptPath -Force | Out-Null",
+    'icacls $scriptPath /inheritance:r /grant:r "SYSTEM:(RX)" "Administrators:(F)" | Out-Null',
+    'if ($LASTEXITCODE -ne 0) { throw "Failed to restrict ACL on $scriptPath." }',
     "Set-Content -Path $scriptPath -Value $collectorCode -Encoding UTF8",
+    ...(ingestToken ? [] : ["Remove-Variable ingestToken -ErrorAction SilentlyContinue"]),
     'Write-Host "[3/4] Registering Scheduled Task PACE-Host-Metrics (every 60s)..."',
     "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `\"$scriptPath`\"\"",
     "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)",
@@ -568,10 +729,32 @@ export function windowsMetricsCollectorCommand(options?: MetricsCollectorOptions
 export function macosMetricsCollectorCommand(options?: MetricsCollectorOptions): string | null {
   const ingestUrl = options?.ingestUrl?.trim() || undefined;
   const ingestToken = options?.ingestToken?.trim() || undefined;
-  if (!ingestUrl || !ingestToken) return null;
-  if (!INGEST_URL_PATTERN.test(ingestUrl) || !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
+  if (!ingestUrl) return null;
+  if (!INGEST_URL_PATTERN.test(ingestUrl)) return null;
+  if (ingestToken && !INGEST_TOKEN_PATTERN.test(ingestToken)) return null;
 
   const scriptPath = "/tmp/pace-metrics-collector-macos.sh";
+  const envWriteBlock = ingestToken
+    ? [
+        "cat << 'PACE_MAC_ENV_EOF' > /etc/pace-metrics.env",
+        `PACE_METRICS_URL=${ingestUrl}`,
+        `PACE_METRICS_TOKEN=${ingestToken}`,
+        "PACE_MAC_ENV_EOF",
+      ]
+    : [
+        'if [ -n "${PACE_METRICS_TOKEN_FILE:-}" ]; then',
+        '  [ "$(stat -f \'%u %Lp\' "$PACE_METRICS_TOKEN_FILE")" = "0 600" ] || die "PACE_METRICS_TOKEN_FILE must be owned by root with mode 600."',
+        '  PACE_METRICS_TOKEN=$(<"$PACE_METRICS_TOKEN_FILE")',
+        "else",
+        '  read -rsp "PACE metrics ingest token: " PACE_METRICS_TOKEN </dev/tty; echo',
+        "fi",
+        '[ -n "$PACE_METRICS_TOKEN" ] || die "Metrics ingest token is empty."',
+        'case "$PACE_METRICS_TOKEN" in *$\'\\n\'*|*$\'\\r\'*) die "Metrics ingest token must not contain newlines." ;; esac',
+        `PACE_METRICS_URL='${ingestUrl}'`,
+        'printf \'PACE_METRICS_URL=%s\\nPACE_METRICS_TOKEN=%s\\n\' "$PACE_METRICS_URL" "$PACE_METRICS_TOKEN" > /etc/pace-metrics.env',
+        "unset PACE_METRICS_TOKEN",
+      ];
+
   const body = [
     'echo "[1/4] Checking prerequisites..."',
     '[ "$(id -u)" -eq 0 ] || die "Run this script as root or via sudo."',
@@ -604,17 +787,18 @@ export function macosMetricsCollectorCommand(options?: MetricsCollectorOptions):
     'ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
     'payload="$(printf \'{"agentId":"%s","agentName":"%s","hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}\' "$agent_id" "$agent_name" "$host" "$cpu" "$mem" "$disk" "$ts")"',
     'printf \'SOC_METRICS %s\\n\' "$payload"',
+    "curl_tls_args=()",
+    'case "$PACE_METRICS_URL" in',
+    "  https://*) curl_tls_args=(--proto '=https' --proto-redir '=https' --tlsv1.2) ;;",
+    "esac",
     'if [ "${PACE_METRICS_STRICT:-0}" = "1" ]; then',
-    '  curl -fsS --tlsv1.2 -m 10 -X POST -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" -H "Content-Type: application/json" --data-binary "$payload" "$PACE_METRICS_URL" >/dev/null',
+    '  curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 10 -X POST -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" -H "Content-Type: application/json" --data-binary "$payload" "$PACE_METRICS_URL" >/dev/null',
     "else",
-    '  curl -fsS --tlsv1.2 -m 5 -X POST -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" -H "Content-Type: application/json" --data-binary "$payload" "$PACE_METRICS_URL" >/dev/null 2>&1 || true',
+    '  curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 5 -X POST -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" -H "Content-Type: application/json" --data-binary "$payload" "$PACE_METRICS_URL" >/dev/null 2>&1 || true',
     "fi",
     "PACE_MAC_SCRIPT_EOF",
     "chmod 750 /Library/Ossec/wodles/metrics-collector.sh",
-    "cat << 'PACE_MAC_ENV_EOF' > /etc/pace-metrics.env",
-    `PACE_METRICS_URL=${ingestUrl}`,
-    `PACE_METRICS_TOKEN=${ingestToken}`,
-    "PACE_MAC_ENV_EOF",
+    ...envWriteBlock,
     "chmod 640 /etc/pace-metrics.env",
     'echo "[3/4] Installing LaunchDaemon vn.edu.pace.metrics (every 60s)..."',
     "cat << 'PACE_MAC_PLIST_EOF' > /Library/LaunchDaemons/vn.edu.pace.metrics.plist",

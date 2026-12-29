@@ -82,7 +82,7 @@ function kpiGridClass(count: number): string {
 }
 
 export function KpiStrip({ items }: {
-  items: { label: string; value: number | undefined; hint?: string; icon?: React.ReactNode; tone?: KpiTone }[];
+  items: { label: string; value: number | string | undefined; hint?: string; icon?: React.ReactNode; tone?: KpiTone }[];
 }) {
   return (
     <div className={kpiGridClass(items.length)}>
@@ -98,7 +98,14 @@ export function KpiStrip({ items }: {
             <CardContent className="relative flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{item.label}</p>
-                <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{item.value ?? "—"}</p>
+                <p
+                  className={cn(
+                    "mt-1.5 truncate font-display font-semibold tabular-nums text-foreground",
+                    typeof item.value === "string" && item.value.length > 8 ? "text-xl" : "text-3xl",
+                  )}
+                >
+                  {item.value ?? "—"}
+                </p>
                 {item.hint && <p className="mt-0.5 text-xs text-muted-foreground">{item.hint}</p>}
               </div>
               {item.icon && (

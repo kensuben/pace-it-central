@@ -822,6 +822,8 @@ function DeployAgentPanel({
   const [tokenMaxUses, setTokenMaxUses] = useState("1");
   const [tokenDesc, setTokenDesc] = useState("");
   const [embedCa, setEmbedCa] = useState(true);
+  const [embedMetricsToken, setEmbedMetricsToken] = useState(false);
+  const [metricsCopyState, setMetricsCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [mintBusy, setMintBusy] = useState(false);
   const [mintMsg, setMintMsg] = useState<string>();
   const [mintErr, setMintErr] = useState<string>();
@@ -913,6 +915,25 @@ function DeployAgentPanel({
       setMintBusy(false);
     }
   }
+
+  async function copyMetricsToken() {
+    if (!metricsCollector?.ingestToken) return;
+    try {
+      await navigator.clipboard.writeText(metricsCollector.ingestToken);
+      setMetricsCopyState("copied");
+      window.setTimeout(() => setMetricsCopyState("idle"), 1800);
+    } catch {
+      setMetricsCopyState("failed");
+      window.setTimeout(() => setMetricsCopyState("idle"), 2600);
+    }
+  }
+
+  const metricsOptions = metricsCollector
+    ? {
+        ingestUrl: metricsCollector.ingestUrl,
+        ingestToken: embedMetricsToken ? metricsCollector.ingestToken : undefined,
+      }
+    : undefined;
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-[#0f1a29]/90 p-5">
@@ -1253,23 +1274,56 @@ function DeployAgentPanel({
         />
       )}
 
+      {metricsCollector && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-[#0b1626]/90 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+              <input
+                checked={embedMetricsToken}
+                onChange={(e) => setEmbedMetricsToken(e.target.checked)}
+                type="checkbox"
+              />
+              Embed metrics token in script
+            </label>
+            <span className="text-muted-foreground">
+              Leave unchecked to prompt securely via <span className="font-mono text-foreground">/dev/tty</span> or{" "}
+              <span className="font-mono text-foreground">PACE_METRICS_TOKEN_FILE</span> when sharing scripts.
+            </span>
+          </div>
+          <Button
+            className="h-7 shrink-0 px-2.5 text-xs"
+            onClick={() => void copyMetricsToken()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {metricsCopyState === "copied" ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
+            {metricsCopyState === "copied"
+              ? "Copied"
+              : metricsCopyState === "failed"
+                ? "Copy failed"
+                : "Copy metrics token"}
+          </Button>
+        </div>
+      )}
+
       {(osTab === "ubuntu" || osTab === "rhel") && (
         <CopyBlock
-          command={linuxMetricsCollectorCommand(metricsCollector ?? undefined)}
+          command={linuxMetricsCollectorCommand(metricsOptions)}
           hint="Configure APP_BASE_URL/ALLOWED_ORIGIN and sign in as ADMIN to include direct 1-minute HTTPS telemetry settings."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (1m live CPU / RAM / Disk)"
         />
       )}
       {osTab === "windows" && (
         <CopyBlock
-          command={windowsMetricsCollectorCommand(metricsCollector ?? undefined)}
+          command={windowsMetricsCollectorCommand(metricsOptions)}
           hint="Sign in as ADMIN with APP_BASE_URL/ALLOWED_ORIGIN configured to generate the Windows Scheduled Task collector."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (Windows Scheduled Task 60s)"
         />
       )}
       {osTab === "macos" && (
         <CopyBlock
-          command={macosMetricsCollectorCommand(metricsCollector ?? undefined)}
+          command={macosMetricsCollectorCommand(metricsOptions)}
           hint="Sign in as ADMIN with APP_BASE_URL/ALLOWED_ORIGIN configured to generate the macOS launchd collector."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (macOS launchd 60s)"
         />
