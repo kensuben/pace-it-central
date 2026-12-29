@@ -111,6 +111,18 @@ interface SocCaseDetail {
     readOnlyChecks?: string[];
     references?: string[];
     dimensions?: Record<string, { low: number; high: number; state: string; inferredProxy?: boolean; reason: string }>;
+    vulnRollup?: {
+      packageFamily: string;
+      packageNames: string[];
+      packageVersions: string[];
+      isKernel: boolean;
+      kernelRelease: string | null;
+      inactiveKernel: boolean;
+      totalCveCount: number;
+      maxCvss: number | null;
+      kevCveIds: string[];
+      recommendedAction: string | null;
+    };
   } | null;
   reviewDueAt?: string | null;
   mitreIds: string[];
@@ -139,6 +151,10 @@ interface SocCaseDetail {
     title: string;
     status: string;
     priority: string;
+  } | null;
+  blastRadius?: {
+    linkedNeighbors: Array<{ id: string; displayName: string; hostname: string; managementIp: string | null }>;
+    sameRackDevices: Array<{ id: string; displayName: string; hostname: string; managementIp: string | null }>;
   } | null;
   notes: { id: string; author: string; note: string; createdAt: string }[];
 }
@@ -490,6 +506,41 @@ export function CaseDetail({ caseId }: { caseId: string }) {
                   </Link>
                 </Panel>
               )}
+              {data.assessmentJson?.vulnRollup && (
+                <Panel title={`Grouped Remediation Package (${data.assessmentJson.vulnRollup.packageFamily})`}>
+                  <div className="space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-primary/15 px-2 py-0.5 font-semibold text-primary">
+                        {data.assessmentJson.vulnRollup.totalCveCount} CVEs grouped
+                      </span>
+                      {data.assessmentJson.vulnRollup.maxCvss !== null && (
+                        <span>Max CVSS: <strong>{data.assessmentJson.vulnRollup.maxCvss}</strong></span>
+                      )}
+                      {data.assessmentJson.vulnRollup.kevCveIds.length > 0 && (
+                        <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-semibold text-rose-300">
+                          {data.assessmentJson.vulnRollup.kevCveIds.length} KEV
+                        </span>
+                      )}
+                      {data.assessmentJson.vulnRollup.inactiveKernel && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-300">
+                          Inactive kernel
+                        </span>
+                      )}
+                    </div>
+                    {data.assessmentJson.vulnRollup.packageNames.length > 0 && (
+                      <p className="text-muted-foreground">
+                        Packages: {data.assessmentJson.vulnRollup.packageNames.slice(0, 6).join(", ")}
+                        {data.assessmentJson.vulnRollup.packageNames.length > 6 ? "…" : ""}
+                      </p>
+                    )}
+                    {data.assessmentJson.vulnRollup.recommendedAction && (
+                      <pre className="overflow-x-auto rounded-lg border border-border bg-[#0c1522] p-2.5 font-mono text-[11px] text-emerald-200">
+                        {data.assessmentJson.vulnRollup.recommendedAction}
+                      </pre>
+                    )}
+                  </div>
+                </Panel>
+              )}
               {data.device && (
                 <Panel title="Digital Twin device">
                   <Link
@@ -505,6 +556,52 @@ export function CaseDetail({ caseId }: { caseId: string }) {
                   </p>
                 </Panel>
               )}
+              {data.blastRadius &&
+                (data.blastRadius.linkedNeighbors.length > 0 ||
+                  data.blastRadius.sameRackDevices.length > 0) && (
+                  <Panel
+                    description="Connected neighbors & co-located rack equipment from Digital Twin"
+                    title="Infrastructure Blast Radius"
+                  >
+                    {data.blastRadius.linkedNeighbors.length > 0 && (
+                      <div className="mb-3">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                          Directly Linked ({data.blastRadius.linkedNeighbors.length})
+                        </p>
+                        <ul className="mt-1.5 space-y-1 text-xs">
+                          {data.blastRadius.linkedNeighbors.map((n) => (
+                            <li key={n.id}>
+                              <Link className="font-medium text-[#59cbe8] hover:underline" href={`/inventory/${n.id}`}>
+                                {n.displayName}
+                              </Link>
+                              <span className="text-muted-foreground">
+                                {" "}· {n.hostname}
+                                {n.managementIp ? ` (${n.managementIp})` : ""}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {data.blastRadius.sameRackDevices.length > 0 && (
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                          Same Rack ({data.blastRadius.sameRackDevices.length})
+                        </p>
+                        <ul className="mt-1.5 space-y-1 text-xs">
+                          {data.blastRadius.sameRackDevices.map((d) => (
+                            <li key={d.id}>
+                              <Link className="font-medium text-[#59cbe8] hover:underline" href={`/inventory/${d.id}`}>
+                                {d.displayName}
+                              </Link>
+                              <span className="text-muted-foreground"> · {d.hostname}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </Panel>
+                )}
               {data.asset && (
                 <Panel title="ITAM asset">
                   <p className="text-sm font-semibold">{data.asset.name}</p>

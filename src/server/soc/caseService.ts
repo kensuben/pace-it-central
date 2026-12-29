@@ -4,6 +4,7 @@ import type { Prisma, SocCaseStatus } from "../../generated/prisma/client";
 import { getPrismaClient } from "../db/client";
 import { AppError } from "../errors";
 
+import { executeApprovedAction } from "./activeResponseService";
 import { createCaseTicket } from "./vigilEngine";
 
 type Db = Prisma.TransactionClient;
@@ -147,11 +148,57 @@ export async function getCase(caseId: string) {
       take: 100,
     }),
   ]);
+
+  let blastRadius: {
+    linkedNeighbors: Array<{ id: string; displayName: string; hostname: string; managementIp: string | null }>;
+    sameRackDevices: Array<{ id: string; displayName: string; hostname: string; managementIp: string | null }>;
+  } | null = null;
+  if (device && typeof prisma.physicalLink?.findMany === "function") {
+    try {
+      const [links, rackDevices] = await Promise.all([
+        prisma.physicalLink.findMany({
+          where: {
+            OR: [
+              { sourcePort: { deviceInstanceId: device.id } },
+              { targetPort: { deviceInstanceId: device.id } },
+            ],
+          },
+          include: {
+            sourcePort: { select: { device: { select: { id: true, displayName: true, hostname: true, managementIp: true } } } },
+            targetPort: { select: { device: { select: { id: true, displayName: true, hostname: true, managementIp: true } } } },
+          },
+          take: 25,
+        }),
+        device.rackId && typeof prisma.deviceInstance?.findMany === "function"
+          ? prisma.deviceInstance.findMany({
+              where: { rackId: device.rackId, id: { not: device.id } },
+              select: { id: true, displayName: true, hostname: true, managementIp: true },
+              take: 25,
+            })
+          : Promise.resolve([]),
+      ]);
+      const neighborMap = new Map<string, { id: string; displayName: string; hostname: string; managementIp: string | null }>();
+      for (const link of links ?? []) {
+        const src = link.sourcePort?.device;
+        const dst = link.targetPort?.device;
+        if (src && src.id !== device.id) neighborMap.set(src.id, src);
+        if (dst && dst.id !== device.id) neighborMap.set(dst.id, dst);
+      }
+      blastRadius = {
+        linkedNeighbors: [...neighborMap.values()],
+        sameRackDevices: rackDevices ?? [],
+      };
+    } catch {
+      blastRadius = null;
+    }
+  }
+
   return {
     ...socCase,
     device,
     asset,
     ticket,
+    blastRadius,
     notes: notes.map((entry) => ({
       id: entry.id,
       author: entry.actorId,
@@ -418,6 +465,8 @@ export async function decideApproval(approvalId: string, body: unknown, actor: A
     } else if (approval.actionType === "CREATE_TICKET") {
       const ticketId = await createCaseTicket(db, approval.case, actor.id);
       result = { status: "EXECUTED", executed: true, message: "A ticket is linked to the case.", ticketId };
+    } else if (approval.actionType === "RESTART_AGENT" || approval.actionType === "BLOCK_IP") {
+      result = await executeApprovedAction(approval);
     } else {
       result = {
         status: "QUEUED_MANUAL",

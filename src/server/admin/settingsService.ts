@@ -79,6 +79,12 @@ const sectionSchemas = {
     diskCritical: percent,
     autoTicketSeverity: z.enum(["CRITICAL", "HIGH", "NONE"]),
     investigationV2Mode: z.enum(["off", "shadow", "enforce"]).optional().default("enforce"),
+    activeResponseMode: z.enum(["dry_run", "live"]).optional().default("dry_run"),
+    activeResponseAllowlist: z
+      .array(z.union([z.ipv4(), z.ipv6()], "Each entry must be an IP address."))
+      .max(200)
+      .optional()
+      .default([]),
   }),
   sso: z
     .strictObject({

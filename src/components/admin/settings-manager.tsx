@@ -306,24 +306,39 @@ function ThresholdsForm({ data, reload }: FormProps) {
   const section = data.thresholds;
   const form = useSection(
     section,
-    ["cpuWarning", "memoryWarning", "diskCritical", "autoTicketSeverity", "investigationV2Mode"],
+    [
+      "cpuWarning",
+      "memoryWarning",
+      "diskCritical",
+      "autoTicketSeverity",
+      "investigationV2Mode",
+      "activeResponseMode",
+      "activeResponseAllowlist",
+    ],
     [],
   );
   const body = () => ({
     autoTicketSeverity: form.values.autoTicketSeverity,
     investigationV2Mode: form.values.investigationV2Mode || "enforce",
+    activeResponseMode: form.values.activeResponseMode === "live" ? "live" : "dry_run",
+    activeResponseAllowlist: String(form.values.activeResponseAllowlist ?? "")
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean),
     cpuWarning: Number(form.values.cpuWarning),
     memoryWarning: Number(form.values.memoryWarning),
     diskCritical: Number(form.values.diskCritical),
   });
   const percent = { max: 100, min: 1, required: true, type: "number" } as const;
   return (
-    <SectionForm body={body} form={form} name="thresholds" note={section.saved ? undefined : "These are suggested defaults; nothing has been saved yet."} reload={reload} section={section} title="Thresholds">
+    <SectionForm body={body} form={form} name="thresholds" note={section.saved ? undefined : "These are suggested defaults; nothing has been saved yet."} reload={reload} section={section} title="Thresholds & Response Policy">
       <Field label="CPU warning (%)"><input {...form.text("cpuWarning")} {...percent} /></Field>
       <Field label="Memory warning (%)"><input {...form.text("memoryWarning")} {...percent} /></Field>
       <Field label="Disk critical (%)"><input {...form.text("diskCritical")} {...percent} /></Field>
       <Field label="Create tickets automatically for"><Select {...form.text("autoTicketSeverity")} options={[{ value: "CRITICAL", label: "Critical only" }, { value: "HIGH", label: "High and critical" }, { value: "NONE", label: "Never" }]} /></Field>
       <Field label="SOC Investigation V2"><Select {...form.text("investigationV2Mode")} options={[{ value: "enforce", label: "Enforce (V2 priorities)" }, { value: "shadow", label: "Shadow (record only)" }, { value: "off", label: "Off (legacy)" }]} /></Field>
+      <Field label="Active Response Mode"><Select {...form.text("activeResponseMode")} options={[{ value: "dry_run", label: "Dry-run (manual execution only)" }, { value: "live", label: "Live (dispatch approved BLOCK_IP / RESTART_AGENT)" }]} /></Field>
+      <Field label="Active Response Allowlist (IPs, comma-separated)"><input {...form.text("activeResponseAllowlist")} placeholder="e.g. 192.168.250.10, 192.168.250.20" /></Field>
     </SectionForm>
   );
 }
