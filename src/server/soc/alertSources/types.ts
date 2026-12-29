@@ -15,6 +15,12 @@ export interface NormalizedAlert {
   dstIp: string | null;
   filePath: string | null;
   severity: AlertSeverity;
+  sourceRuleLevel?: string | null;
+  sourceKind?: string;
+  eventClass?: string;
+  cveId?: string | null;
+  packageName?: string | null;
+  packageVersion?: string | null;
   rawJson: Record<string, unknown>;
 }
 
@@ -34,7 +40,7 @@ export interface AlertSourceAdapter {
 }
 
 export function severityFromLevel(level: number): AlertSeverity {
-  if (level >= 12) return "CRITICAL";
+  if (level >= 15) return "CRITICAL";
   if (level >= 10) return "HIGH";
   if (level >= 7) return "MEDIUM";
   return "LOW";

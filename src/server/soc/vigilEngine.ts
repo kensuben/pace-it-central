@@ -12,7 +12,18 @@ import {
 import { getPrismaClient } from "../db/client";
 
 import { severityFromLevel, type AlertSeverity, type NormalizedAlert } from "./alertSources/types";
+import { enrichCveContext } from "./ctiEnrichmentService";
 import { notifyAlert } from "./notifierService";
+import {
+  evaluateSecurityEventRisk,
+  evaluateVulnerabilityRisk,
+  type AssetLinkReason,
+  type AssetLinkStatus,
+  type EventClass,
+  type EvidenceRecord,
+  type RiskAssessmentV2,
+  type SourceRuleLevel,
+} from "./riskPolicyEngine";
 
 const NOISE_LEVEL = 5;
 const HIGH_LEVEL = 10;
@@ -117,14 +128,29 @@ export async function ingestAlerts(alerts: NormalizedAlert[], sourceId: string) 
 export interface AlertContext {
   deviceInstanceId: string | null;
   assetProfileId: string | null;
+  assetLinkStatus: AssetLinkStatus;
+  assetLinkReason: AssetLinkReason;
+  candidateAssetNames?: string[];
   /** Null when the agent is not linked to a Digital Twin device. */
   facts: Record<string, unknown> | null;
 }
 
-export async function enrichAlertContext(alert: { agentId: string | null }): Promise<AlertContext> {
-  const none: AlertContext = { deviceInstanceId: null, assetProfileId: null, facts: null };
-  if (!alert.agentId) return none;
-  const link = await getPrismaClient().deviceSocLink.findUnique({
+export async function enrichAlertContext(alert: {
+  agentId: string | null;
+  agentName?: string | null;
+}): Promise<AlertContext> {
+  if (!alert.agentId) {
+    return {
+      deviceInstanceId: null,
+      assetProfileId: null,
+      assetLinkStatus: "UNLINKED",
+      assetLinkReason: "MISSING_AGENT_ID",
+      facts: null,
+    };
+  }
+
+  const prisma = getPrismaClient();
+  const link = await prisma.deviceSocLink.findUnique({
     where: { wazuhAgentId: alert.agentId },
     include: {
       deviceInstance: {
@@ -139,12 +165,64 @@ export async function enrichAlertContext(alert: { agentId: string | null }): Pro
       },
     },
   });
-  if (!link) return none;
+
+  if (!link) {
+    // Fallback candidate check in ITAM AssetProfile (never auto-links on ambiguous/name-only match).
+    const candidateName = alert.agentName?.trim();
+    if (candidateName && typeof prisma.assetProfile?.findMany === "function") {
+      try {
+        const shortName = candidateName.split(".")[0] ?? candidateName;
+        const candidates = await prisma.assetProfile.findMany({
+          where: {
+            OR: [
+              { name: { equals: candidateName, mode: "insensitive" } },
+              { name: { equals: shortName, mode: "insensitive" } },
+              { assetTag: { equals: candidateName, mode: "insensitive" } },
+            ],
+          },
+          select: { id: true, assetTag: true, name: true },
+          take: 5,
+        });
+        if (candidates.length === 1) {
+          return {
+            deviceInstanceId: null,
+            assetProfileId: null,
+            assetLinkStatus: "CANDIDATE",
+            assetLinkReason: "NO_CMDB_MAPPING",
+            candidateAssetNames: [`${candidates[0]!.assetTag} (${candidates[0]!.name})`],
+            facts: { candidateAsset: candidates[0] },
+          };
+        }
+        if (candidates.length > 1) {
+          return {
+            deviceInstanceId: null,
+            assetProfileId: null,
+            assetLinkStatus: "AMBIGUOUS",
+            assetLinkReason: "AMBIGUOUS_CANDIDATE",
+            candidateAssetNames: candidates.map((c) => `${c.assetTag} (${c.name})`),
+            facts: { candidateAssets: candidates },
+          };
+        }
+      } catch {
+        // Keep UNLINKED if ITAM lookup fails.
+      }
+    }
+    return {
+      deviceInstanceId: null,
+      assetProfileId: null,
+      assetLinkStatus: "UNLINKED",
+      assetLinkReason: "NO_CMDB_MAPPING",
+      facts: null,
+    };
+  }
+
   const device = link.deviceInstance;
   const asset = device.assetProfile;
   return {
     deviceInstanceId: device.id,
     assetProfileId: asset?.id ?? null,
+    assetLinkStatus: "LINKED_VERIFIED",
+    assetLinkReason: "VERIFIED_DEVICE_LINK",
     facts: {
       device: {
         hostname: device.hostname,
@@ -171,6 +249,27 @@ export async function enrichAlertContext(alert: { agentId: string | null }): Pro
         : null,
     },
   };
+}
+
+/** Filters out AI claims referencing nonexistent evidence IDs; AI never overrides policy priority. */
+export function validateAiDecisionAgainstEvidence(
+  decision: TriageDecision,
+  validEvidenceIds: ReadonlySet<string>,
+): { decision: TriageDecision; rejectedClaimCount: number } {
+  if (!decision.claims || decision.claims.length === 0) {
+    return { decision, rejectedClaimCount: 0 };
+  }
+  const kept = [];
+  let rejectedClaimCount = 0;
+  for (const claim of decision.claims) {
+    const validIds = claim.evidenceIds.filter((id) => validEvidenceIds.has(id));
+    if (claim.status === "VERIFIED" && claim.evidenceIds.length > 0 && validIds.length === 0) {
+      rejectedClaimCount += 1;
+      continue;
+    }
+    kept.push({ ...claim, evidenceIds: validIds });
+  }
+  return { decision: { ...decision, claims: kept }, rejectedClaimCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -350,10 +449,55 @@ export async function createCaseTicket(
   return ticket.id;
 }
 
-async function getAutoTicketSeverity(): Promise<"CRITICAL" | "HIGH" | "NONE"> {
+async function getThresholdsConfig(): Promise<{
+  autoTicketSeverity: "CRITICAL" | "HIGH" | "NONE";
+  investigationV2Mode: "off" | "shadow" | "enforce";
+}> {
   const row = await getPrismaClient().integrationConfig.findUnique({ where: { key: "thresholds" } });
-  const value = (row?.configJson as Record<string, unknown> | undefined)?.autoTicketSeverity;
-  return value === "CRITICAL" || value === "NONE" ? value : "HIGH";
+  const json = (row?.configJson ?? {}) as Record<string, unknown>;
+  const autoTicketSeverity =
+    json.autoTicketSeverity === "CRITICAL" || json.autoTicketSeverity === "NONE"
+      ? json.autoTicketSeverity
+      : "HIGH";
+  const investigationV2Mode =
+    json.investigationV2Mode === "off" || json.investigationV2Mode === "shadow"
+      ? json.investigationV2Mode
+      : "enforce";
+  return { autoTicketSeverity, investigationV2Mode };
+}
+
+function inferEventClass(alert: SocAlertEvent): EventClass {
+  const existing = alert.eventClass;
+  if (
+    existing === "VULNERABILITY" ||
+    existing === "SECURITY_EVENT" ||
+    existing === "INCIDENT" ||
+    existing === "CONFIGURATION" ||
+    existing === "HEALTH"
+  ) {
+    return existing;
+  }
+  if (alert.cveId || /\bCVE-\d{4}-\d{4,}\b/i.test(alert.ruleDescription)) return "VULNERABILITY";
+  const text = `${alert.ruleGroups.join(" ")} ${alert.ruleDescription}`.toLowerCase();
+  if (text.includes("vulnerability") || text.includes("cve-")) return "VULNERABILITY";
+  if (text.includes("syscheck") || text.includes("sca") || text.includes("policy")) return "CONFIGURATION";
+  if (text.includes("health") || text.includes("disk space") || text.includes("high cpu") || text.includes("high memory")) {
+    return "HEALTH";
+  }
+  return alert.ruleGroups.length > 0 ? "SECURITY_EVENT" : "UNKNOWN";
+}
+
+function extractCveId(alert: SocAlertEvent): string | null {
+  if (alert.cveId) return alert.cveId.toUpperCase();
+  const match = /\b(CVE-\d{4}-\d{4,})\b/i.exec(alert.ruleDescription);
+  return match ? match[1]!.toUpperCase() : null;
+}
+
+function asSourceRuleLevel(raw: string | null | undefined): SourceRuleLevel {
+  if (raw === "informational" || raw === "low" || raw === "medium" || raw === "high" || raw === "critical") {
+    return raw;
+  }
+  return null;
 }
 
 function proposeAction(alert: SocAlertEvent, decision: TriageDecision | null) {
@@ -435,13 +579,100 @@ async function investigate(alertId: string): Promise<TriageResult> {
     }
   }
 
-  const autoTicket = await getAutoTicketSeverity();
+  const { autoTicketSeverity: autoTicket, investigationV2Mode } = await getThresholdsConfig();
   const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
+  const eventClass = inferEventClass(alert);
+  const cveId = extractCveId(alert);
+  const sourceRuleLevel = asSourceRuleLevel(alert.sourceRuleLevel);
+
+  const evidence: EvidenceRecord[] = [
+    {
+      id: `ev-alert-${alert.id}`,
+      category: "source_alert",
+      key: alert.sourceKind || "wazuh.finding",
+      value: {
+        ruleId: alert.ruleId,
+        sourceRuleLevel,
+        ruleLevel: alert.ruleLevel,
+        description: alert.ruleDescription,
+      },
+      state: "VERIFIED",
+      provider: "Wazuh 5.0",
+      ref: alert.externalId,
+      observedAt: alert.occurredAt.toISOString(),
+      confidence: "HIGH",
+    },
+    {
+      id: `ev-asset-${alert.id}`,
+      category: "asset_link",
+      key: "cmdb.device_link",
+      value: {
+        status: context.assetLinkStatus,
+        reason: context.assetLinkReason,
+        candidates: context.candidateAssetNames ?? [],
+      },
+      state: context.assetLinkStatus === "LINKED_VERIFIED" ? "VERIFIED" : "UNKNOWN",
+      provider: "PACE CMDB",
+      ref: alert.agentId ?? "missing",
+      observedAt: new Date().toISOString(),
+      confidence: context.assetLinkStatus === "LINKED_VERIFIED" ? "HIGH" : "LOW",
+    },
+  ];
+
+  let assessment: RiskAssessmentV2 | null = null;
+  let ctiRefs: string[] = [];
+  if (investigationV2Mode !== "off") {
+    if (eventClass === "VULNERABILITY" && cveId) {
+      const cti = await enrichCveContext(cveId, alert.agentId);
+      ctiRefs = cti.references;
+      evidence.push(...cti.evidence);
+      assessment = evaluateVulnerabilityRisk({
+        cveId,
+        sourceRuleLevel,
+        appDisplayedSeverity: severity,
+        assetLinkStatus: context.assetLinkStatus,
+        applicability: cti.packageName && context.assetLinkStatus === "LINKED_VERIFIED" ? "AFFECTED" : "UNKNOWN",
+        patchStatus: "UNKNOWN",
+        cvssScore: cti.cvssScore,
+        vendorPriority: cti.vendorPriority ?? (severity === "CRITICAL" ? "CRITICAL" : severity === "HIGH" ? "HIGH" : null),
+        kevListed: cti.kevListed,
+        epssScore: cti.epssScore,
+        exposure: "UNKNOWN",
+        businessTier: "UNKNOWN",
+        packageName: cti.packageName ?? alert.packageName,
+        references: ctiRefs,
+      });
+    } else if (eventClass !== "VULNERABILITY") {
+      assessment = evaluateSecurityEventRisk({
+        eventClass,
+        sourceRuleLevel,
+        ruleLevel: alert.ruleLevel,
+        assetLinkStatus: context.assetLinkStatus,
+        hostileVerdict: decision?.verdict === "suspicious" || decision?.verdict === "malicious",
+        credibleCompromise: decision?.verdict === "malicious" && (decision?.confidence ?? 0) >= 75,
+        validatedBenign: (decision?.verdict === "noise" || decision?.verdict === "benign") && (decision?.confidence ?? 0) >= 70,
+      });
+    }
+  }
+
+  let validatedDecision = decision;
+  let rejectedClaimCount = 0;
+  if (decision && investigationV2Mode !== "off") {
+    const checked = validateAiDecisionAgainstEvidence(
+      decision,
+      new Set(evidence.map((e) => e.id)),
+    );
+    validatedDecision = checked.decision;
+    rejectedClaimCount = checked.rejectedClaimCount;
+  }
+
   const lockKey = buildCorrelationLockKey(alert);
   const summary =
-    decision?.summary ??
-    `Rule-based triage: level ${alert.ruleLevel} (${alert.severity}) - ${alert.ruleDescription}`;
-  const confidence = decision?.confidence ?? null;
+    validatedDecision?.summary ??
+    (investigationV2Mode === "enforce" && assessment
+      ? assessment.explanationVi
+      : `Rule-based triage: level ${alert.ruleLevel} (${alert.severity}) - ${alert.ruleDescription}`);
+  const confidence = validatedDecision?.confidence ?? (assessment ? assessment.coveragePct : null);
 
   const txResult = await withCorrelationLock(lockKey, () =>
     prisma.$transaction(async (db) => {
@@ -457,7 +688,7 @@ async function investigate(alertId: string): Promise<TriageResult> {
         ruleLevel: alert.ruleLevel,
         ruleGroups: alert.ruleGroups,
         excluded: false,
-        decision,
+        decision: validatedDecision,
         hasOpenCase: correlated !== null,
       });
       const verdict = { outcome, confidence, aiSummary: summary, triagedAt: new Date() };
@@ -467,7 +698,27 @@ async function investigate(alertId: string): Promise<TriageResult> {
         return { outcome, caseId: null as string | null, shouldNotify: false };
       }
 
-      const riskScore = decision?.riskScore ?? Math.min(100, Math.round((alert.ruleLevel / 15) * 100));
+      const riskScore =
+        validatedDecision?.riskScore ??
+        (assessment ? Math.round((assessment.riskLow + assessment.riskHigh) / 2) : Math.min(100, Math.round((alert.ruleLevel / 15) * 100)));
+      const v2CaseFields =
+        investigationV2Mode !== "off" && assessment
+          ? {
+              eventClass,
+              priority: assessment.effectivePriority,
+              investigationPriority: assessment.investigationPriority,
+              environmentalRisk: assessment.environmentalRisk,
+              riskLow: assessment.riskLow,
+              riskHigh: assessment.riskHigh,
+              policyVersion: assessment.policyVersion,
+              assetLinkStatus: context.assetLinkStatus,
+              assetLinkReason: context.assetLinkReason,
+              evidenceJson: evidence as unknown as Prisma.InputJsonValue,
+              assessmentJson: { ...assessment, references: ctiRefs } as unknown as Prisma.InputJsonValue,
+              reviewDueAt: new Date(assessment.reviewDueAt),
+            }
+          : {};
+
       let socCase: SocCase;
       let escalated = false;
       if (correlated) {
@@ -478,6 +729,7 @@ async function investigate(alertId: string): Promise<TriageResult> {
             severity: escalated ? severity : correlated.severity,
             riskScore: Math.max(riskScore, correlated.riskScore ?? 0),
             mitreIds: [...new Set([...correlated.mitreIds, ...alert.mitreIds])],
+            ...v2CaseFields,
             ...(outcome === "NEEDS_YOU" ? { status: "NEEDS_APPROVAL" as const } : {}),
           },
         });
@@ -493,7 +745,8 @@ async function investigate(alertId: string): Promise<TriageResult> {
             mitreIds: alert.mitreIds,
             deviceInstanceId: context.deviceInstanceId,
             assetProfileId: context.assetProfileId,
-            aiVerdict: decision?.verdict ?? null,
+            aiVerdict: validatedDecision?.verdict ?? null,
+            ...v2CaseFields,
           },
         });
       }
@@ -502,16 +755,39 @@ async function investigate(alertId: string): Promise<TriageResult> {
       await db.socCaseRun.create({
         data: {
           caseId: socCase.id,
-          provider: decision ? config!.provider : "RULES",
-          model: decision ? config!.model : "deterministic-v1",
+          provider: validatedDecision ? config!.provider : "RULES",
+          model: validatedDecision
+            ? config!.model
+            : investigationV2Mode !== "off"
+              ? "deterministic-v2"
+              : "deterministic-v1",
           status: llmError ? "FALLBACK" : "COMPLETED",
           error: llmError,
           stepsJson: [
-            { step: "enrich", detail: context.facts ? "Linked Digital Twin device found." : "No linked device." },
-            { step: "score", detail: decision ? `LLM verdict: ${decision.verdict}.` : "Rule-level heuristic." },
-            { step: "decide", detail: `Outcome: ${outcome}.` },
+            {
+              step: "enrich",
+              detail:
+                context.assetLinkStatus === "LINKED_VERIFIED"
+                  ? "Linked Digital Twin device verified."
+                  : `Asset link ${context.assetLinkStatus} (${context.assetLinkReason}).`,
+            },
+            {
+              step: "score",
+              detail: assessment
+                ? `Policy ${assessment.policyVersion}: ${assessment.environmentalRisk} (${assessment.riskLowExact}-${assessment.riskHighExact}), priority ${assessment.effectivePriority}.`
+                : validatedDecision
+                  ? `LLM verdict: ${validatedDecision.verdict}.`
+                  : "Rule-level heuristic.",
+            },
+            {
+              step: "validate",
+              detail: validatedDecision
+                ? `AI claims checked (${rejectedClaimCount} unsupported removed).`
+                : "Deterministic only (no LLM configured).",
+            },
+            { step: "decide", detail: `Outcome: ${outcome}${assessment ? ` / ${assessment.decision}` : ""}.` },
           ],
-          outputJson: (decision ?? { summary }) as Prisma.InputJsonValue,
+          outputJson: (validatedDecision ?? { summary }) as Prisma.InputJsonValue,
           startedAt,
           finishedAt: new Date(),
           durationMs: Date.now() - startedAt.getTime(),

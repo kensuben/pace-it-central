@@ -121,6 +121,36 @@ function strings(value: unknown): string[] {
   return list.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
+const WCS_RULE_LEVEL_ENUM = new Set([
+  "informational",
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
+const CVE_PATTERN = /\b(CVE-\d{4}-\d{4,})\b/i;
+
+function classifyEventClass(params: {
+  cveId: string | null;
+  groups: string[];
+  description: string;
+  sourceKind: string;
+}): string {
+  if (params.cveId || params.sourceKind === "VULNERABILITY_STATE") return "VULNERABILITY";
+  const text = `${params.groups.join(" ")} ${params.description}`.toLowerCase();
+  if (text.includes("vulnerability") || text.includes("cve-")) return "VULNERABILITY";
+  if (text.includes("syscheck") || text.includes("sca") || text.includes("cis") || text.includes("policy")) {
+    return "CONFIGURATION";
+  }
+  if (text.includes("health") || text.includes("disk space") || text.includes("high cpu") || text.includes("high memory")) {
+    return "HEALTH";
+  }
+  if (params.groups.length > 0 || text.includes("auth") || text.includes("ssh") || text.includes("malware")) {
+    return "SECURITY_EVENT";
+  }
+  return "UNKNOWN";
+}
+
 export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
   const { _id, _source } = record(hit);
   const source = record(_source);
@@ -130,6 +160,10 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
   const rule = record(source.rule);
   const agent = record(source.agent);
   const data = record(source.data);
+  const dataVuln = record(data.vulnerability);
+  const dataVulnPkg = record(dataVuln.package);
+  const vuln = record(source.vulnerability);
+  const pkg = record(source.package);
   const eventData = record(record(data.win).eventdata);
   const wcsSource = record(source.source);
   const wcsDest = record(source.destination);
@@ -143,11 +177,34 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
   const occurredAt = new Date(str(source["@timestamp"], source.timestamp) ?? "");
   if (!externalId || Number.isNaN(occurredAt.getTime())) return null;
 
+  const rawWcsLevel = typeof wcsRule.level === "string" ? wcsRule.level.trim().toLowerCase() : null;
+  const sourceRuleLevel = rawWcsLevel && WCS_RULE_LEVEL_ENUM.has(rawWcsLevel) ? rawWcsLevel : null;
+  const hasWcsRule = Boolean(wcsRule.level !== undefined || wcsRule.id !== undefined);
+  const hasLegacyRule = Boolean(rule.level !== undefined || rule.id !== undefined);
+  const hasVulnState = Boolean(vuln.id !== undefined);
+  const sourceKind = hasWcsRule
+    ? "WCS_FINDING"
+    : hasLegacyRule
+      ? "LEGACY_ALERT"
+      : hasVulnState
+        ? "VULNERABILITY_STATE"
+        : "UNKNOWN";
+
   const ruleLevel = wcsLevelToNumeric(wcsRule.level ?? rule.level);
   const rawAgentId = str(wcsAgent.id, agent.id);
   const hostIp = Array.isArray(wcsHost.ip) ? str(wcsHost.ip[0]) : str(wcsHost.ip);
   const groups = [...new Set([...strings(wcsRule.groups), ...strings(rule.groups), ...strings(wcsEvent.category)])];
   const mitreIds = [...new Set([...strings(record(wcsThreat.technique).id), ...strings(record(rule.mitre).id)])];
+  const description =
+    str(wcsRule.title, wcsRule.description, rule.description, vuln.description, source.message) ??
+    "No description";
+
+  const rawCve = str(vuln.id, dataVuln.cve) ?? CVE_PATTERN.exec(description)?.[1] ?? null;
+  const cveId = rawCve && CVE_PATTERN.test(rawCve) ? rawCve.toUpperCase() : null;
+  const packageName = str(pkg.name, dataVulnPkg.name);
+  const packageVersion = str(pkg.version, dataVulnPkg.version);
+  const eventClass = classifyEventClass({ cveId, groups, description, sourceKind });
+
   const rawJson: Record<string, unknown> =
     typeof source.full_log !== "string" && typeof wcsEvent.original === "string"
       ? { ...source, full_log: wcsEvent.original }
@@ -157,7 +214,7 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
     occurredAt,
     ruleId: str(wcsRule.id, rule.id),
     ruleLevel,
-    ruleDescription: str(wcsRule.title, wcsRule.description, rule.description, source.message) ?? "No description",
+    ruleDescription: description,
     ruleGroups: groups,
     mitreIds,
     agentId: isValidAgentId(rawAgentId) ? rawAgentId : null,
@@ -167,6 +224,12 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
     dstIp: str(wcsDest.ip, data.dstip, data.dest_ip, data.dst_ip),
     filePath: str(wcsFile.path, record(source.syscheck).path, wcsLogFile.path, data.file),
     severity: severityFromLevel(ruleLevel),
+    sourceRuleLevel,
+    sourceKind,
+    eventClass,
+    cveId,
+    packageName,
+    packageVersion,
     rawJson,
   };
 }

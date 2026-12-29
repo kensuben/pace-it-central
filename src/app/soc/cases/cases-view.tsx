@@ -44,9 +44,37 @@ interface CaseRow {
   title: string;
   status: string;
   severity: string;
+  eventClass?: string;
+  priority?: string | null;
+  environmentalRisk?: string | null;
+  riskLow?: number | null;
+  riskHigh?: number | null;
+  assetLinkStatus?: string | null;
+  reviewDueAt?: string | null;
   createdAt: string;
   assignedTo: { name: string } | null;
   _count: { alerts: number; approvals: number };
+}
+
+function PriorityBadge({ priority }: { priority?: string | null }) {
+  if (!priority) return <span className="text-xs text-muted-foreground">—</span>;
+  const cls =
+    priority === "P1"
+      ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+      : priority === "P2"
+        ? "border-orange-500/50 bg-orange-500/15 text-orange-300"
+        : priority === "P3"
+          ? "border-amber-500/45 bg-amber-500/12 text-amber-300"
+          : "border-sky-500/40 bg-sky-500/12 text-sky-300";
+  return <Badge className={cls}>{priority}</Badge>;
+}
+
+function EventClassLabel(raw?: string): string {
+  if (raw === "VULNERABILITY") return "CVE";
+  if (raw === "SECURITY_EVENT" || raw === "INCIDENT") return "Security";
+  if (raw === "CONFIGURATION") return "Config";
+  if (raw === "HEALTH") return "Health";
+  return "Unknown";
 }
 
 export function CasesView({ initialStatus }: { initialStatus: string }) {
@@ -126,11 +154,13 @@ export function CasesView({ initialStatus }: { initialStatus: string }) {
           <DataTable
             headers={[
               "Case",
-              "Severity",
+              "Priority",
+              "Source Sev",
+              "Class",
               "Status",
               "Alerts",
               "Assignee",
-              "Created",
+              "SLA / Created",
             ]}
           >
             {data.map((item) => (
@@ -147,9 +177,22 @@ export function CasesView({ initialStatus }: { initialStatus: string }) {
                       {item._count.approvals} awaiting approval
                     </Badge>
                   )}
+                  {item.assetLinkStatus && item.assetLinkStatus !== "LINKED_VERIFIED" && (
+                    <Badge className="ml-2 border-amber-500/40 bg-amber-500/10 text-amber-300">
+                      {item.assetLinkStatus === "CANDIDATE" ? "Candidate link" : "Unlinked"}
+                    </Badge>
+                  )}
+                </td>
+                <td>
+                  <PriorityBadge priority={item.priority} />
                 </td>
                 <td>
                   <SeverityBadge severity={item.severity} />
+                </td>
+                <td>
+                  <span className="text-xs text-muted-foreground">
+                    {EventClassLabel(item.eventClass)}
+                  </span>
                 </td>
                 <td>
                   <StatusBadge status={item.status} />
@@ -157,7 +200,12 @@ export function CasesView({ initialStatus }: { initialStatus: string }) {
                 <td>{item._count.alerts}</td>
                 <td>{item.assignedTo?.name ?? "Unassigned"}</td>
                 <td className="whitespace-nowrap">
-                  {formatDateTime(item.createdAt)}
+                  <span className="block">{formatDateTime(item.createdAt)}</span>
+                  {item.reviewDueAt && item.status !== "CLOSED" && item.status !== "RESOLVED" && (
+                    <span className="block text-[11px] text-muted-foreground">
+                      Due {formatDateTime(item.reviewDueAt)}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}

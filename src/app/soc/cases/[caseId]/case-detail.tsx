@@ -79,6 +79,40 @@ interface SocCaseDetail {
   severity: string;
   confidence: number | null;
   riskScore: number | null;
+  eventClass?: string;
+  priority?: string | null;
+  investigationPriority?: string | null;
+  environmentalRisk?: string | null;
+  riskLow?: number | null;
+  riskHigh?: number | null;
+  policyVersion?: string | null;
+  assetLinkStatus?: string | null;
+  assetLinkReason?: string | null;
+  evidenceJson?: Array<{
+    id: string;
+    category: string;
+    key: string;
+    state: string;
+    provider: string;
+    ref: string;
+    observedAt: string | null;
+    confidence: string;
+  }> | null;
+  assessmentJson?: {
+    decision?: string;
+    confidence?: string;
+    coveragePct?: number;
+    riskLowExact?: number;
+    riskHighExact?: number;
+    remediationPriority?: string;
+    investigationPriority?: string;
+    reasonCodes?: string[];
+    nextActions?: string[];
+    readOnlyChecks?: string[];
+    references?: string[];
+    dimensions?: Record<string, { low: number; high: number; state: string; inferredProxy?: boolean; reason: string }>;
+  } | null;
+  reviewDueAt?: string | null;
   mitreIds: string[];
   aiVerdict: string | null;
   createdAt: string;
@@ -173,9 +207,22 @@ export function CaseDetail({ caseId }: { caseId: string }) {
       ) : (
         <>
           <PageHeader
-            description={`Opened ${formatDateTime(data.createdAt)}`}
+            description={`Opened ${formatDateTime(data.createdAt)}${data.reviewDueAt ? ` · Review due ${formatDateTime(data.reviewDueAt)}` : ""}`}
             title={`#${data.caseNumber} ${data.title}`}
           >
+            {data.priority && (
+              <span
+                className={`rounded-md border px-2.5 py-1 text-xs font-bold ${
+                  data.priority === "P1"
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+                    : data.priority === "P2"
+                      ? "border-orange-500/50 bg-orange-500/15 text-orange-300"
+                      : "border-amber-500/45 bg-amber-500/12 text-amber-300"
+                }`}
+              >
+                {data.priority} Priority
+              </span>
+            )}
             <SeverityBadge severity={data.severity} />
             <StatusBadge status={data.status} />
           </PageHeader>
@@ -186,6 +233,8 @@ export function CaseDetail({ caseId }: { caseId: string }) {
                   {data.summary ?? "No summary recorded."}
                 </p>
                 <p className="mt-2 mb-2 text-xs text-muted-foreground">
+                  {data.policyVersion && `Policy ${data.policyVersion} · `}
+                  {data.eventClass && `Class: ${data.eventClass} · `}
                   {data.aiVerdict && `AI verdict: ${data.aiVerdict}. `}
                   {data.confidence !== null &&
                     `Confidence ${data.confidence}%. `}
@@ -194,6 +243,146 @@ export function CaseDetail({ caseId }: { caseId: string }) {
                 </p>
                 <MitreBadges ids={data.mitreIds} />
               </Panel>
+              {data.assessmentJson && (
+                <Panel
+                  description="Source Wazuh level is kept separate from contextual priority (P1–P4). Unknown dimensions remain intervals."
+                  title={`Context Risk & Decision Breakdown (${data.policyVersion ?? "v2.0"})`}
+                >
+                  <div className="grid gap-3 sm:grid-cols-4">
+                    <div className="rounded-lg border border-border bg-secondary/35 p-2.5 text-xs">
+                      <span className="text-muted-foreground">Environmental Risk</span>
+                      <p className="mt-1 font-display text-base font-bold">
+                        {data.environmentalRisk ?? "UNKNOWN"}
+                      </p>
+                      <span className="text-[11px] tabular-nums text-muted-foreground">
+                        Range {data.assessmentJson.riskLowExact ?? data.riskLow ?? 0}–
+                        {data.assessmentJson.riskHighExact ?? data.riskHigh ?? 100}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-border bg-secondary/35 p-2.5 text-xs">
+                      <span className="text-muted-foreground">Investigation / Rem.</span>
+                      <p className="mt-1 font-display text-base font-bold">
+                        {data.assessmentJson.investigationPriority ?? data.investigationPriority ?? "—"} /{" "}
+                        {data.assessmentJson.remediationPriority ?? data.priority ?? "—"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border bg-secondary/35 p-2.5 text-xs">
+                      <span className="text-muted-foreground">Decision</span>
+                      <p className="mt-1 font-semibold">
+                        {(data.assessmentJson.decision ?? "NEEDS_REVIEW").replaceAll("_", " ")}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border bg-secondary/35 p-2.5 text-xs">
+                      <span className="text-muted-foreground">Evidence Confidence</span>
+                      <p className="mt-1 font-display text-base font-bold">
+                        {data.assessmentJson.confidence ?? "LOW"}{" "}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({data.assessmentJson.coveragePct ?? 0}%)
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  {data.assessmentJson.dimensions && (
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                      {(["S", "X", "E", "B"] as const).map((key) => {
+                        const dim = data.assessmentJson?.dimensions?.[key];
+                        if (!dim) return null;
+                        return (
+                          <div className="rounded border border-border/70 p-2" key={key}>
+                            <div className="flex justify-between font-semibold">
+                              <span>{key}</span>
+                              <span>{dim.low === dim.high ? dim.low : `${dim.low}–${dim.high}`}</span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">
+                              {dim.state}
+                              {dim.inferredProxy ? " (proxy)" : ""} · {dim.reason}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {(data.assessmentJson.reasonCodes?.length ?? 0) > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {data.assessmentJson.reasonCodes?.map((code) => (
+                        <span
+                          className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200"
+                          key={code}
+                        >
+                          {code}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(data.assessmentJson.nextActions?.length ?? 0) > 0 && (
+                    <div className="mt-3">
+                      <p className="text-xs font-semibold text-foreground">Next Actions</p>
+                      <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                        {data.assessmentJson.nextActions?.map((action) => (
+                          <li key={action}>{action}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {(data.assessmentJson.readOnlyChecks?.length ?? 0) > 0 && (
+                    <div className="mt-3 rounded-lg border border-border bg-[#0c1522] p-3">
+                      <p className="mb-1.5 text-xs font-semibold text-[#59cbe8]">
+                        Read-only diagnostic checks (manual admin use only — AI never executes)
+                      </p>
+                      <pre className="overflow-x-auto font-mono text-[11px] text-emerald-200">
+                        {data.assessmentJson.readOnlyChecks?.join("\n")}
+                      </pre>
+                    </div>
+                  )}
+                </Panel>
+              )}
+              {Array.isArray(data.evidenceJson) && data.evidenceJson.length > 0 && (
+                <Panel title={`Evidence & Provenance (${data.evidenceJson.length})`}>
+                  <ul className="space-y-2 text-xs">
+                    {data.evidenceJson.map((ev) => (
+                      <li
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 p-2"
+                        key={ev.id}
+                      >
+                        <div>
+                          <span className="font-semibold">{ev.provider}</span>{" "}
+                          <span className="font-mono text-muted-foreground">{ev.key}</span>
+                          <span className="block text-[11px] text-muted-foreground">
+                            Ref: {ev.ref}
+                            {ev.observedAt ? ` · ${formatDateTime(ev.observedAt)}` : ""}
+                          </span>
+                        </div>
+                        <span
+                          className={`rounded border px-2 py-0.5 font-semibold ${
+                            ev.state === "VERIFIED"
+                              ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
+                              : ev.state === "CONFLICT"
+                                ? "border-rose-500/40 bg-rose-500/12 text-rose-300"
+                                : "border-amber-500/40 bg-amber-500/12 text-amber-300"
+                          }`}
+                        >
+                          {ev.state}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {(data.assessmentJson?.references?.length ?? 0) > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                      {data.assessmentJson?.references?.map((url) => (
+                        <a
+                          className="text-[#59cbe8] hover:underline"
+                          href={url}
+                          key={url}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          {url.includes("ubuntu.com") ? "Ubuntu Security Advisory ↗" : "NVD Record ↗"}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </Panel>
+              )}
               <ApprovalPanel
                 approvals={data.approvals}
                 canAct={canAct}
@@ -210,6 +399,15 @@ export function CaseDetail({ caseId }: { caseId: string }) {
                         key={run.id}
                       >
                         <p className="text-sm font-semibold">
+                          <span
+                            className={`mr-1.5 rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              run.provider === "RULES"
+                                ? "border-sky-500/40 bg-sky-500/12 text-sky-300"
+                                : "border-violet-500/40 bg-violet-500/12 text-violet-300"
+                            }`}
+                          >
+                            {run.provider === "RULES" ? "RULES (Deterministic)" : "AI Assisted"}
+                          </span>
                           {run.provider} · {run.model}{" "}
                           <span className="ml-1 text-xs text-muted-foreground">
                             {run.status}
@@ -275,6 +473,22 @@ export function CaseDetail({ caseId }: { caseId: string }) {
             <div className="min-w-0 space-y-6">
               {canAct && user && (
                 <CaseControls item={data} onSaved={reload} user={user} />
+              )}
+              {data.assetLinkStatus && data.assetLinkStatus !== "LINKED_VERIFIED" && !data.device && (
+                <Panel title="Asset identity resolution">
+                  <p className="text-sm font-semibold text-amber-300">
+                    {data.assetLinkStatus}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Reason: {data.assetLinkReason ?? "NO_CMDB_MAPPING"}. No automatic cross-asset link was applied.
+                  </p>
+                  <Link
+                    className="mt-2 inline-block text-xs font-semibold text-[#59cbe8] hover:underline"
+                    href="/soc/devices"
+                  >
+                    Link device in /soc/devices →
+                  </Link>
+                </Panel>
               )}
               {data.device && (
                 <Panel title="Digital Twin device">

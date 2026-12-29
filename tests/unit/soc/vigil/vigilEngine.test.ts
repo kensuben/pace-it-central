@@ -162,7 +162,7 @@ describe("triage with no LLM configured", () => {
       targetLabel: "web01",
       caseId: "c1",
     });
-    expect(db.itTicket.create!.mock.calls[0]![0].data).toMatchObject({ source: "SOC_AI", priority: "CRITICAL" });
+    expect(db.itTicket.create!.mock.calls[0]![0].data).toMatchObject({ source: "SOC_AI", priority: "HIGH" });
   });
 
   it("releases the claim when triage fails", async () => {
@@ -453,7 +453,7 @@ describe("wazuh adapter", () => {
     );
     expect(result.alerts[0]).toMatchObject({
       externalId: "d1",
-      severity: "CRITICAL",
+      severity: "HIGH",
       agentId: null,
       filePath: "/etc/passwd",
       srcIp: "203.0.113.5",

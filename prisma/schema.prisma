@@ -1452,6 +1452,12 @@ model SocAlertEvent {
   dstIp           String?
   filePath        String?
   severity        String
+  sourceRuleLevel String?
+  sourceKind      String          @default("WCS_FINDING")
+  eventClass      String          @default("UNKNOWN")
+  cveId           String?
+  packageName     String?
+  packageVersion  String?
   rawJson         Json
   outcome         SocAlertOutcome @default(WAITING_TRIAGE)
   confidence      Int?
@@ -1478,9 +1484,21 @@ model SocCase {
   summary            String?
   status             SocCaseStatus       @default(OPEN)
   severity           String
-  confidence         Int?
-  riskScore          Int?
-  mitreIds           String[]
+  confidence            Int?
+  riskScore             Int?
+  eventClass            String              @default("UNKNOWN")
+  priority              String?
+  investigationPriority String?
+  environmentalRisk     String?
+  riskLow               Int?
+  riskHigh              Int?
+  policyVersion         String?
+  assetLinkStatus       String?
+  assetLinkReason       String?
+  evidenceJson          Json?
+  assessmentJson        Json?
+  reviewDueAt           DateTime?
+  mitreIds              String[]
   deviceInstanceId   String?
   assetProfileId     String?
   assignedToId       String?

@@ -30,6 +30,28 @@ export const triageDecisionSchema = z.object({
   proposedAction: z
     .object({ actionType: z.enum(ACTION_TYPES), reason: z.string().min(1).max(1000) })
     .nullish(),
+  claims: z
+    .array(
+      z.object({
+        text: z.string().min(1).max(500),
+        status: z.enum(["VERIFIED", "UNKNOWN", "INFERRED"]),
+        evidenceIds: z.array(z.string().min(1).max(128)).max(10).default([]),
+      }),
+    )
+    .max(12)
+    .optional(),
+  missingEvidence: z
+    .array(
+      z.object({
+        key: z.string().min(1).max(100),
+        question: z.string().min(1).max(400),
+        ownerRole: z.string().min(1).max(64),
+      }),
+    )
+    .max(10)
+    .optional(),
+  readOnlyChecks: z.array(z.string().max(300)).max(8).optional(),
+  recommendedPriority: z.enum(["P1", "P2", "P3", "P4"]).optional(),
 });
 export type TriageDecision = z.infer<typeof triageDecisionSchema>;
 

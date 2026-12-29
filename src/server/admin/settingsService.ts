@@ -78,6 +78,7 @@ const sectionSchemas = {
     memoryWarning: percent,
     diskCritical: percent,
     autoTicketSeverity: z.enum(["CRITICAL", "HIGH", "NONE"]),
+    investigationV2Mode: z.enum(["off", "shadow", "enforce"]).optional().default("enforce"),
   }),
 };
 
@@ -101,7 +102,13 @@ const DEFAULTS: Record<SettingsKey, Record<string, unknown>> = {
   llm: { enabled: false, provider: "ANTHROPIC", model: "", baseUrl: "" },
   smtp: { host: "", port: 587, secure: false, user: "", from: "", to: "", allowSelfSigned: false },
   notifications: { emailEnabled: false, slackEnabled: false, ipWhitelist: [] },
-  thresholds: { cpuWarning: 80, memoryWarning: 85, diskCritical: 90, autoTicketSeverity: "HIGH" },
+  thresholds: {
+    cpuWarning: 80,
+    memoryWarning: 85,
+    diskCritical: 90,
+    autoTicketSeverity: "HIGH",
+    investigationV2Mode: "enforce",
+  },
 };
 
 type Json = Record<string, unknown>;

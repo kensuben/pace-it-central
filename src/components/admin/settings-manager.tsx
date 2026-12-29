@@ -301,9 +301,14 @@ function NotificationsForm({ data, reload }: FormProps) {
 
 function ThresholdsForm({ data, reload }: FormProps) {
   const section = data.thresholds;
-  const form = useSection(section, ["cpuWarning", "memoryWarning", "diskCritical", "autoTicketSeverity"], []);
+  const form = useSection(
+    section,
+    ["cpuWarning", "memoryWarning", "diskCritical", "autoTicketSeverity", "investigationV2Mode"],
+    [],
+  );
   const body = () => ({
     autoTicketSeverity: form.values.autoTicketSeverity,
+    investigationV2Mode: form.values.investigationV2Mode || "enforce",
     cpuWarning: Number(form.values.cpuWarning),
     memoryWarning: Number(form.values.memoryWarning),
     diskCritical: Number(form.values.diskCritical),
@@ -315,6 +320,7 @@ function ThresholdsForm({ data, reload }: FormProps) {
       <Field label="Memory warning (%)"><input {...form.text("memoryWarning")} {...percent} /></Field>
       <Field label="Disk critical (%)"><input {...form.text("diskCritical")} {...percent} /></Field>
       <Field label="Create tickets automatically for"><Select {...form.text("autoTicketSeverity")} options={[{ value: "CRITICAL", label: "Critical only" }, { value: "HIGH", label: "High and critical" }, { value: "NONE", label: "Never" }]} /></Field>
+      <Field label="SOC Investigation V2"><Select {...form.text("investigationV2Mode")} options={[{ value: "enforce", label: "Enforce (V2 priorities)" }, { value: "shadow", label: "Shadow (record only)" }, { value: "off", label: "Off (legacy)" }]} /></Field>
     </SectionForm>
   );
 }
