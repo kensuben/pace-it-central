@@ -1,8 +1,10 @@
 import { getPrismaClient } from "@/server/db/client";
 
 import { notifyAlert } from "./notifierService";
+import { loadIntegration } from "./wazuhClient";
 
 const DAY_MS = 24 * 60 * 60_000;
+const THRESHOLD_CACHE_MS = 60_000;
 
 function readPositiveNumber(name: string, fallback: number, max = 100): number {
   const raw = process.env[name]?.trim();
@@ -10,6 +12,52 @@ function readPositiveNumber(name: string, fallback: number, max = 100): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
   return Math.min(max, parsed);
+}
+
+function readStoredPercent(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value >= 1 && value <= 100 ? value : null;
+}
+
+export interface ThresholdConfig {
+  cpuWarn: number;
+  cpuCrit: number;
+  memWarn: number;
+  memCrit: number;
+  diskWarn: number;
+  diskCrit: number;
+}
+
+let cachedThresholds: { value: ThresholdConfig; expiresAt: number } | null = null;
+
+export function resetThresholdConfigCache(): void {
+  cachedThresholds = null;
+}
+
+export async function getThresholdConfig(): Promise<ThresholdConfig> {
+  const now = Date.now();
+  if (cachedThresholds && cachedThresholds.expiresAt > now) {
+    return cachedThresholds.value;
+  }
+
+  let stored: Record<string, unknown> = {};
+  try {
+    const row = await loadIntegration("thresholds");
+    stored = row?.config ?? {};
+  } catch {
+    // Settings DB unavailable: fall back to environment/defaults.
+  }
+
+  const cpuWarn = readStoredPercent(stored.cpuWarning) ?? readPositiveNumber("SOC_CPU_WARN_PCT", 85);
+  const cpuCrit = Math.max(cpuWarn, readPositiveNumber("SOC_CPU_CRIT_PCT", 95));
+  const memWarn = readStoredPercent(stored.memoryWarning) ?? readPositiveNumber("SOC_MEM_WARN_PCT", 85);
+  const memCrit = Math.max(memWarn, readPositiveNumber("SOC_MEM_CRIT_PCT", 95));
+  const diskCrit = readStoredPercent(stored.diskCritical) ?? readPositiveNumber("SOC_DISK_CRIT_PCT", 95);
+  const diskWarn = Math.min(diskCrit, readPositiveNumber("SOC_DISK_WARN_PCT", Math.max(1, diskCrit - 10)));
+
+  const value: ThresholdConfig = { cpuWarn, cpuCrit, memWarn, memCrit, diskWarn, diskCrit };
+  cachedThresholds = { value, expiresAt: now + THRESHOLD_CACHE_MS };
+  return value;
 }
 
 export interface HostMetricThresholdInput {
@@ -34,14 +82,14 @@ interface MetricBand {
   label: string;
   warnRuleId: string;
   critRuleId: string;
-  warnEnv: string;
-  critEnv: string;
+  warnKey: "cpuWarn" | "memWarn" | "diskWarn";
+  critKey: "cpuCrit" | "memCrit" | "diskCrit";
 }
 
 const METRIC_BANDS: readonly MetricBand[] = [
-  { metric: "cpu", label: "CPU", warnRuleId: "100011", critRuleId: "100012", warnEnv: "SOC_CPU_WARN_PCT", critEnv: "SOC_CPU_CRIT_PCT" },
-  { metric: "memory", label: "Memory", warnRuleId: "100013", critRuleId: "100014", warnEnv: "SOC_MEM_WARN_PCT", critEnv: "SOC_MEM_CRIT_PCT" },
-  { metric: "storage", label: "Disk", warnRuleId: "100015", critRuleId: "100016", warnEnv: "SOC_DISK_WARN_PCT", critEnv: "SOC_DISK_CRIT_PCT" },
+  { metric: "cpu", label: "CPU", warnRuleId: "100011", critRuleId: "100012", warnKey: "cpuWarn", critKey: "cpuCrit" },
+  { metric: "memory", label: "Memory", warnRuleId: "100013", critRuleId: "100014", warnKey: "memWarn", critKey: "memCrit" },
+  { metric: "storage", label: "Disk", warnRuleId: "100015", critRuleId: "100016", warnKey: "diskWarn", critKey: "diskCrit" },
 ];
 
 export async function evaluateMetricSampleThresholds(
@@ -50,12 +98,13 @@ export async function evaluateMetricSampleThresholds(
   const triggered: TriggeredThreshold[] = [];
   const target = sample.agentName || sample.hostname || `agent-${sample.agentId}`;
   const timestamp = (sample.sampledAt ?? new Date()).toISOString();
+  const thresholds = await getThresholdConfig();
 
   for (const band of METRIC_BANDS) {
     const value = sample[band.metric];
     if (value === null || !Number.isFinite(value)) continue;
-    const warn = readPositiveNumber(band.warnEnv, 85);
-    const crit = Math.max(warn, readPositiveNumber(band.critEnv, 95));
+    const warn = thresholds[band.warnKey];
+    const crit = thresholds[band.critKey];
 
     if (value >= crit) {
       triggered.push({ metric: band.metric, severity: "critical", ruleId: band.critRuleId, value });

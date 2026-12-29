@@ -2,11 +2,48 @@
 set -euo pipefail
 umask 077
 
-deploy_dir="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-backup_dir="${2:-${deploy_dir}/backups}"
+install_cron=false
+declare -a positional=()
+
+for arg in "$@"; do
+  case "${arg}" in
+    --install-cron) install_cron=true ;;
+    -h|--help)
+      echo "Usage: bash deploy/scripts/backup.sh [DEPLOY_DIR] [BACKUP_DIR] [--install-cron]"
+      exit 0
+      ;;
+    *) positional+=("${arg}") ;;
+  esac
+done
+
+script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+deploy_dir="${positional[0]:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+backup_dir="${positional[1]:-${deploy_dir}/backups}"
 env_file="${deploy_dir}/.env"
 compose_file="${deploy_dir}/compose.prod.yaml"
 retention_days="${BACKUP_RETENTION_DAYS:-14}"
+
+if [[ ! "${retention_days}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "BACKUP_RETENTION_DAYS must be a positive integer (got '${retention_days}')." >&2
+  exit 1
+fi
+
+if [[ "${install_cron}" == "true" ]]; then
+  cron_file="/etc/cron.d/pace-it-central-backup"
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "Installing ${cron_file} requires root." >&2
+    exit 1
+  fi
+  cat > "${cron_file}" <<EOF
+# Managed by PACE IT Central backup.sh --install-cron
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 2 * * * root BACKUP_RETENTION_DAYS=${retention_days} bash ${script_path} ${deploy_dir} ${backup_dir} >> /var/log/pace-backup.log 2>&1
+EOF
+  chmod 644 "${cron_file}"
+  echo "[OK] Installed daily backup cron at ${cron_file} (02:30, retention ${retention_days}d)."
+  exit 0
+fi
 
 if [[ ! -f "${env_file}" ]]; then
   echo "Missing ${env_file}." >&2
@@ -15,11 +52,6 @@ fi
 
 if [[ ! -f "${compose_file}" ]]; then
   echo "Missing ${compose_file}." >&2
-  exit 1
-fi
-
-if [[ ! "${retention_days}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "BACKUP_RETENTION_DAYS must be a positive integer (got '${retention_days}')." >&2
   exit 1
 fi
 

@@ -128,7 +128,13 @@ describe("bundled Wazuh deployment stack", () => {
     expect(backup).toContain("pg_dump");
     expect(backup).toContain("sha256sum");
     expect(backup).toContain("BACKUP_RETENTION_DAYS");
+    expect(backup).toContain("--install-cron");
+    expect(backup).toContain("/etc/cron.d/pace-it-central-backup");
     expect(backup).not.toMatch(/^\s*(eval|source)\s+/m);
+
+    const deployWazuh = readRepo("deploy/scripts/deploy-wazuh.sh");
+    expect(deployWazuh).toContain("WAZUH_INDEXER_JAVA_OPTS");
+    expect(deployWazuh).toContain("-Xms3g -Xmx3g");
 
     const restore = readRepo("deploy/scripts/restore.sh");
     expect(restore).not.toContain("\r\n");

@@ -6,6 +6,8 @@ import { isValidAgentId } from "@/lib/security";
 import { getPrismaClient } from "@/server/db/client";
 import { AppError } from "@/server/errors";
 
+import { buildAgentIdFilter } from "./alertStreamService";
+import { indexerSearch } from "./indexerClient";
 import { getAgentMetrics, type AgentMetrics } from "./syscollectorService";
 import { getVulnerabilities } from "./vulnerabilityService";
 import {
@@ -166,19 +168,55 @@ async function fetchAgents(): Promise<{ agents: WazuhAgent[]; managerVersion: st
     if (items.length < PAGE_SIZE) break;
   }
   const manager = all.find((a) => a.id === "000");
+  let managerVersion = /\d+\.\d+\.\d+/.exec(manager?.version ?? "")?.[0] ?? null;
+  if (!managerVersion) {
+    const info = await wazuhFetch<WazuhList<{ version?: string }>>("/manager/info").catch(() => null);
+    const rawInfoVersion = info?.data?.affected_items?.[0]?.version;
+    managerVersion = /\d+\.\d+\.\d+/.exec(rawInfoVersion ?? "")?.[0] ?? null;
+  }
   return {
     agents: all.filter((a) => a.id !== "000" && isValidAgentId(a.id)),
-    managerVersion: /\d+\.\d+\.\d+/.exec(manager?.version ?? "")?.[0] ?? null,
+    managerVersion,
   };
 }
 
+interface IndexedNetifaceDoc {
+  mac?: string;
+  host?: { mac?: string | string[] };
+  interface?: { mac?: string };
+}
+
 async function agentMacs(agentId: string): Promise<string[]> {
+  const macs = new Set<string>();
+  try {
+    const response = await indexerSearch<IndexedNetifaceDoc>("wazuh-states-inventory-interfaces*", {
+      size: 50,
+      query: buildAgentIdFilter(agentId),
+    });
+    for (const { _source } of response.hits?.hits ?? []) {
+      const candidates = [
+        _source.mac,
+        _source.interface?.mac,
+        ...(Array.isArray(_source.host?.mac) ? _source.host.mac : [_source.host?.mac]),
+      ];
+      for (const candidate of candidates) {
+        const normalized = normalizeMac(candidate);
+        if (normalized) macs.add(normalized);
+      }
+    }
+  } catch {
+    // Indexer unavailable or unmocked: fall back to Manager syscollector API.
+  }
   try {
     const result = await wazuhFetch<WazuhList<{ mac?: string }>>(`/syscollector/${agentId}/netiface`);
-    return (result.data?.affected_items ?? []).flatMap((item) => normalizeMac(item.mac) ?? []);
+    for (const item of result.data?.affected_items ?? []) {
+      const normalized = normalizeMac(item.mac);
+      if (normalized) macs.add(normalized);
+    }
   } catch {
-    return []; // No inventory for this agent: IP and hostname matching still apply.
+    // No inventory for this agent: IP and hostname matching still apply.
   }
+  return [...macs];
 }
 
 /** Interface inventory costs one request per agent, so it is read only when a device can use it. */

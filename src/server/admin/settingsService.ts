@@ -155,6 +155,7 @@ export async function getSettings() {
           process.env.GEMINI_API_KEY?.trim() ||
           process.env.OLLAMA_BASE_URL?.trim(),
       ),
+      metricsIngestTokenDedicated: Boolean(process.env.SOC_METRICS_INGEST_TOKEN?.trim()),
     },
   };
 }

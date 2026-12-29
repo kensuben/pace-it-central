@@ -22,7 +22,12 @@ interface Settings {
   smtp: Section;
   notifications: Section;
   thresholds: Section;
-  environment: { wazuhApi: boolean; wazuhIndexer: boolean; llm: boolean };
+  environment: {
+    wazuhApi: boolean;
+    wazuhIndexer: boolean;
+    llm: boolean;
+    metricsIngestTokenDedicated?: boolean;
+  };
 }
 type Key = Exclude<keyof Settings, "environment">;
 type Values = Record<string, string | boolean>;
@@ -31,10 +36,39 @@ export function SettingsManager() {
   const settings = useResource<Settings>("/api/admin/settings");
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("wazuh");
   const data = settings.data;
+  const wazuhReady = Boolean(
+    data && (data.wazuh.saved || data.environment.wazuhApi || data.environment.wazuhIndexer),
+  );
+  const llmReady = Boolean(
+    data && (data.llm.enabled === true || (!data.llm.saved && data.environment.llm)),
+  );
+  const notificationsReady = Boolean(
+    data && (data.notifications.emailEnabled === true || data.notifications.slackEnabled === true),
+  );
+  const dedicatedToken = Boolean(data?.environment.metricsIngestTokenDedicated);
 
   return (
     <div className="space-y-6">
       <PageHeader description="Integration settings. Secrets are encrypted at rest and never shown again." title="Settings" />
+      {data && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-white/[0.02] px-4 py-3 text-xs">
+          <span className="mr-1 font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+            Production Readiness:
+          </span>
+          <Badge tone={wazuhReady ? "green" : "amber"}>
+            Wazuh SIEM: {wazuhReady ? "Configured" : "Not set"}
+          </Badge>
+          <Badge tone={llmReady ? "green" : "amber"}>
+            AI Triage (LLM): {llmReady ? "Enabled" : "Disabled"}
+          </Badge>
+          <Badge tone={notificationsReady ? "green" : "amber"}>
+            Notifications: {notificationsReady ? "Enabled" : "Disabled"}
+          </Badge>
+          <Badge tone={dedicatedToken ? "green" : "amber"}>
+            Metrics Token: {dedicatedToken ? "Dedicated env" : "Derived (HMAC)"}
+          </Badge>
+        </div>
+      )}
       <Tabs active={tab} onChange={setTab} tabs={TABS} />
       {settings.error ? <ErrorNotice error={settings.error} onRetry={settings.reload} />
         : !data ? <Skeleton />
@@ -206,6 +240,22 @@ function LlmForm({ data, reload }: FormProps) {
 function SmtpForm({ data, reload }: FormProps) {
   const section = data.smtp;
   const form = useSection(section, ["host", "port", "secure", "user", "from", "to", "allowSelfSigned"], ["password"]);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function sendTestEmail() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      await apiRequest("/api/soc/notifications/test-email", { method: "POST" });
+      setTestResult({ ok: true, text: "Test email sent successfully." });
+    } catch (cause) {
+      setTestResult({ ok: false, text: cause instanceof Error ? cause.message : "Could not send test email." });
+    } finally {
+      setTesting(false);
+    }
+  }
+
   return (
     <SectionForm body={() => ({ ...toBody(form.values), port: Number(form.values.port) })} form={form} name="smtp" reload={reload} secrets={["password"]} section={section} title="Email (SMTP)">
       <Field label="Host"><input {...form.text("host")} placeholder="smtp.example.com" /></Field>
@@ -216,6 +266,16 @@ function SmtpForm({ data, reload }: FormProps) {
       <Field label="To (comma separated)"><input {...form.text("to")} placeholder="it@example.com" /></Field>
       <Check form={form} label="Implicit TLS (usually port 465)" name="secure" />
       <Check form={form} label="Allow self-signed certificates (disables verification)" name="allowSelfSigned" />
+      <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+        <Button disabled={testing} onClick={() => void sendTestEmail()} size="sm" type="button" variant="outline">
+          {testing ? "Sending…" : "Send test email"}
+        </Button>
+        {testResult && (
+          <span className={testResult.ok ? "text-xs text-emerald-300" : "text-xs text-rose-300"} role="status">
+            {testResult.text}
+          </span>
+        )}
+      </div>
     </SectionForm>
   );
 }

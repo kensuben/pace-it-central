@@ -98,6 +98,7 @@ generate_v5_password() {
 
 wazuh_indexer_image="$(read_env_var WAZUH_INDEXER_IMAGE)"
 wazuh_indexer_image="${wazuh_indexer_image:-wazuh/wazuh-indexer:5.0.0}"
+wazuh_indexer_java_opts="$(read_env_var WAZUH_INDEXER_JAVA_OPTS)"
 wazuh_api_user="$(read_env_var WAZUH_API_USER)"
 wazuh_api_user="${wazuh_api_user:-wazuh}"
 wazuh_api_password="$(read_env_var WAZUH_API_PASSWORD)"
@@ -107,6 +108,10 @@ wazuh_extra_sans="$(read_env_var WAZUH_MANAGER_EXTRA_SANS)"
 node_extra_ca_certs="$(read_env_var NODE_EXTRA_CA_CERTS)"
 wazuh_retention_days="$(read_env_var WAZUH_RETENTION_DAYS)"
 wazuh_retention_days="${wazuh_retention_days:-30}"
+
+if [[ "${wazuh_indexer_java_opts}" =~ -(Xms|Xmx)1g\b ]]; then
+  echo "Warning: WAZUH_INDEXER_JAVA_OPTS='${wazuh_indexer_java_opts}' is too low for Wazuh 5.0.0 and can cause 429 circuit_breaking_exception. Recommend '-Xms3g -Xmx3g'." >&2
+fi
 
 if [[ ! "${wazuh_retention_days}" =~ ^[1-9][0-9]*$ ]]; then
   echo "WAZUH_RETENTION_DAYS must be a positive integer (got '${wazuh_retention_days}')." >&2

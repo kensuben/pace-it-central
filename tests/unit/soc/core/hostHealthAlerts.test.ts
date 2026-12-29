@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const notifyAlertMock = vi.fn();
 const findManyMock = vi.fn();
+const loadIntegrationMock = vi.fn();
 
 vi.mock("@/server/soc/notifierService", () => ({
   notifyAlert: (...args: unknown[]) => notifyAlertMock(...args),
+}));
+
+vi.mock("@/server/soc/wazuhClient", () => ({
+  loadIntegration: (...args: unknown[]) => loadIntegrationMock(...args),
 }));
 
 vi.mock("@/server/db/client", () => ({
@@ -18,11 +23,14 @@ vi.mock("@/server/db/client", () => ({
 import {
   checkStaleHostMetrics,
   evaluateMetricSampleThresholds,
+  resetThresholdConfigCache,
 } from "@/server/soc/hostHealthAlertService";
 
 describe("hostHealthAlertService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetThresholdConfigCache();
+    loadIntegrationMock.mockResolvedValue(null);
     notifyAlertMock.mockResolvedValue({ suppressed: false, results: [] });
   });
 
@@ -89,5 +97,25 @@ describe("hostHealthAlertService", () => {
         agentName: "cloud175",
       }),
     );
+  });
+
+  it("applies thresholds saved in /admin/settings IntegrationConfig", async () => {
+    loadIntegrationMock.mockResolvedValueOnce({
+      config: { cpuWarning: 70, memoryWarning: 65, diskCritical: 80 },
+      secrets: {},
+    });
+
+    const res = await evaluateMetricSampleThresholds({
+      agentId: "002",
+      agentName: "ubwsrv-01-2224",
+      cpu: 72,
+      memory: 68,
+      storage: 82,
+    });
+    expect(res.triggered).toEqual([
+      { metric: "cpu", severity: "warning", ruleId: "100011", value: 72 },
+      { metric: "memory", severity: "warning", ruleId: "100013", value: 68 },
+      { metric: "storage", severity: "critical", ruleId: "100016", value: 82 },
+    ]);
   });
 });

@@ -102,9 +102,11 @@ Run `scripts/backup.sh` before every migration and on a daily cron schedule, and
 
 ```bash
 bash scripts/backup.sh /opt/pace-it-central/deploy /opt/pace-backups
-# Example daily cron (02:30, 14-day retention):
-# 30 2 * * * BACKUP_RETENTION_DAYS=14 bash /opt/pace-it-central/deploy/scripts/backup.sh /opt/pace-it-central/deploy /opt/pace-backups >> /var/log/pace-backup.log 2>&1
+# Install daily cron at 02:30 with 14-day retention:
+sudo bash scripts/backup.sh /opt/pace-it-central/deploy /opt/pace-backups --install-cron
 ```
+
+Set a dedicated `SOC_METRICS_INGEST_TOKEN=$(openssl rand -hex 32)` in `deploy/.env` so host metrics ingestion tokens can be rotated independently from `ENCRYPTION_KEY`.
 
 Restore from a verified `.dump` (checks sibling `SHA256SUMS-*.txt`, stops app/workers, restores PostgreSQL, restarts stack and waits for health checks):
 
