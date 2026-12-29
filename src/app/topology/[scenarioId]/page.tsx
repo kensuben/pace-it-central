@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { TopologyCanvas } from "@/components/topology/topology-canvas";
+import { DiscoveryReconciliationPanel } from "@/components/topology/discovery-reconciliation-panel";
 import type { DeviceNodeData } from "@/components/topology/device-node";
 import { AppError } from "@/server/errors";
 import {
@@ -114,6 +115,7 @@ export default async function TopologyPage(props: {
             .filter((line) => line.kind === "FIXED")
             .reduce((sum, line) => sum + line.totalVnd, 0)}
         />
+        <DiscoveryReconciliationPanel scenarioId={scenarioId} />
       </div>
     </AppShell>
   );

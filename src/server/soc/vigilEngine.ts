@@ -43,6 +43,44 @@ const SEVERITY_RANK: Record<string, number> = { LOW: 0, MEDIUM: 1, HIGH: 2, CRIT
 
 type Db = Prisma.TransactionClient;
 
+const correlationLocks = new Map<string, Promise<void>>();
+
+export function buildCaseTitle(
+  alert: Pick<SocAlertEvent, "ruleDescription" | "agentName" | "srcIp">,
+): string {
+  return `${alert.ruleDescription} on ${alert.agentName ?? alert.srcIp ?? "unknown host"}`.slice(0, 200);
+}
+
+export function buildCorrelationLockKey(
+  alert: Pick<SocAlertEvent, "agentId" | "agentName" | "srcIp" | "mitreIds" | "ruleId" | "ruleDescription">,
+): string {
+  const host = (alert.agentId ?? alert.agentName ?? alert.srcIp ?? "global").trim().toLowerCase();
+  const eventKey = (alert.mitreIds[0] ?? alert.ruleId ?? alert.ruleDescription.slice(0, 120))
+    .trim()
+    .toLowerCase();
+  return `soc-case:${host}:${eventKey}`;
+}
+
+async function withCorrelationLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = correlationLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  correlationLocks.set(key, chained);
+
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (correlationLocks.get(key) === chained) {
+      correlationLocks.delete(key);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Ingestion
 // ---------------------------------------------------------------------------
@@ -244,13 +282,14 @@ function toTriageInput(alert: SocAlertEvent, context: AlertContext): TriageInput
 // Cases, approvals and tickets
 // ---------------------------------------------------------------------------
 
-async function findCorrelatedCase(alert: SocAlertEvent): Promise<SocCase | null> {
+async function findCorrelatedCase(db: Db, alert: SocAlertEvent): Promise<SocCase | null> {
   const mitreId = alert.mitreIds[0];
-  if (!mitreId && !alert.ruleId) return null;
-  const time = alert.occurredAt.getTime();
-  return getPrismaClient().socCase.findFirst({
-    where: {
-      status: { notIn: ["RESOLVED", "CLOSED"] },
+  const orClauses: Prisma.SocCaseWhereInput[] = [
+    { title: { equals: buildCaseTitle(alert), mode: "insensitive" } },
+  ];
+  if (mitreId || alert.ruleId) {
+    const time = alert.occurredAt.getTime();
+    orClauses.push({
       alerts: {
         some: {
           agentId: alert.agentId,
@@ -263,6 +302,12 @@ async function findCorrelatedCase(alert: SocAlertEvent): Promise<SocCase | null>
           },
         },
       },
+    });
+  }
+  return db.socCase.findFirst({
+    where: {
+      status: { notIn: ["RESOLVED", "CLOSED"] },
+      OR: orClauses,
     },
     orderBy: { createdAt: "desc" },
   });
@@ -390,99 +435,116 @@ async function investigate(alertId: string): Promise<TriageResult> {
     }
   }
 
-  const correlated = await findCorrelatedCase(alert);
-  const outcome = classifyOutcome({
-    ruleLevel: alert.ruleLevel,
-    ruleGroups: alert.ruleGroups,
-    excluded: false,
-    decision,
-    hasOpenCase: correlated !== null,
-  });
+  const autoTicket = await getAutoTicketSeverity();
+  const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
+  const lockKey = buildCorrelationLockKey(alert);
   const summary =
     decision?.summary ??
     `Rule-based triage: level ${alert.ruleLevel} (${alert.severity}) - ${alert.ruleDescription}`;
   const confidence = decision?.confidence ?? null;
-  const verdict = { outcome, confidence, aiSummary: summary, triagedAt: new Date() };
 
-  if (outcome !== "ON_CASE" && outcome !== "NEEDS_YOU") {
-    await prisma.socAlertEvent.update({ where: { id: alert.id }, data: verdict });
-    return { alertId, outcome, caseId: null, usedLlm: decision !== null };
-  }
+  const txResult = await withCorrelationLock(lockKey, () =>
+    prisma.$transaction(async (db) => {
+      const rawExecutor = db as unknown as {
+        $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+      };
+      if (typeof rawExecutor.$executeRaw === "function") {
+        await rawExecutor.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
 
-  const autoTicket = await getAutoTicketSeverity();
-  const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
-  const caseId = await prisma.$transaction(async (db) => {
-    const riskScore = decision?.riskScore ?? Math.min(100, Math.round((alert.ruleLevel / 15) * 100));
-    let socCase: SocCase;
-    if (correlated) {
-      const escalate = (SEVERITY_RANK[severity] ?? 0) > (SEVERITY_RANK[correlated.severity] ?? 0);
-      socCase = await db.socCase.update({
-        where: { id: correlated.id },
-        data: {
-          severity: escalate ? severity : correlated.severity,
-          riskScore: Math.max(riskScore, correlated.riskScore ?? 0),
-          mitreIds: [...new Set([...correlated.mitreIds, ...alert.mitreIds])],
-          ...(outcome === "NEEDS_YOU" ? { status: "NEEDS_APPROVAL" as const } : {}),
-        },
+      const correlated = await findCorrelatedCase(db, alert);
+      const outcome = classifyOutcome({
+        ruleLevel: alert.ruleLevel,
+        ruleGroups: alert.ruleGroups,
+        excluded: false,
+        decision,
+        hasOpenCase: correlated !== null,
       });
-    } else {
-      socCase = await db.socCase.create({
+      const verdict = { outcome, confidence, aiSummary: summary, triagedAt: new Date() };
+
+      if (outcome !== "ON_CASE" && outcome !== "NEEDS_YOU") {
+        await db.socAlertEvent.update({ where: { id: alert.id }, data: verdict });
+        return { outcome, caseId: null as string | null, shouldNotify: false };
+      }
+
+      const riskScore = decision?.riskScore ?? Math.min(100, Math.round((alert.ruleLevel / 15) * 100));
+      let socCase: SocCase;
+      let escalated = false;
+      if (correlated) {
+        escalated = (SEVERITY_RANK[severity] ?? 0) > (SEVERITY_RANK[correlated.severity] ?? 0);
+        socCase = await db.socCase.update({
+          where: { id: correlated.id },
+          data: {
+            severity: escalated ? severity : correlated.severity,
+            riskScore: Math.max(riskScore, correlated.riskScore ?? 0),
+            mitreIds: [...new Set([...correlated.mitreIds, ...alert.mitreIds])],
+            ...(outcome === "NEEDS_YOU" ? { status: "NEEDS_APPROVAL" as const } : {}),
+          },
+        });
+      } else {
+        socCase = await db.socCase.create({
+          data: {
+            title: buildCaseTitle(alert),
+            summary,
+            status: outcome === "NEEDS_YOU" ? "NEEDS_APPROVAL" : "OPEN",
+            severity,
+            confidence,
+            riskScore,
+            mitreIds: alert.mitreIds,
+            deviceInstanceId: context.deviceInstanceId,
+            assetProfileId: context.assetProfileId,
+            aiVerdict: decision?.verdict ?? null,
+          },
+        });
+      }
+
+      await db.socAlertEvent.update({ where: { id: alert.id }, data: { ...verdict, caseId: socCase.id } });
+      await db.socCaseRun.create({
         data: {
-          title: `${alert.ruleDescription} on ${alert.agentName ?? alert.srcIp ?? "unknown host"}`.slice(0, 200),
-          summary,
-          status: outcome === "NEEDS_YOU" ? "NEEDS_APPROVAL" : "OPEN",
-          severity,
-          confidence,
-          riskScore,
-          mitreIds: alert.mitreIds,
-          deviceInstanceId: context.deviceInstanceId,
-          assetProfileId: context.assetProfileId,
-          aiVerdict: decision?.verdict ?? null,
-        },
-      });
-    }
-
-    await db.socAlertEvent.update({ where: { id: alert.id }, data: { ...verdict, caseId: socCase.id } });
-    await db.socCaseRun.create({
-      data: {
-        caseId: socCase.id,
-        provider: decision ? config!.provider : "RULES",
-        model: decision ? config!.model : "deterministic-v1",
-        status: llmError ? "FALLBACK" : "COMPLETED",
-        error: llmError,
-        stepsJson: [
-          { step: "enrich", detail: context.facts ? "Linked Digital Twin device found." : "No linked device." },
-          { step: "score", detail: decision ? `LLM verdict: ${decision.verdict}.` : "Rule-level heuristic." },
-          { step: "decide", detail: `Outcome: ${outcome}.` },
-        ],
-        outputJson: (decision ?? { summary }) as Prisma.InputJsonValue,
-        startedAt,
-        finishedAt: new Date(),
-        durationMs: Date.now() - startedAt.getTime(),
-      },
-    });
-
-    if (outcome === "NEEDS_YOU") {
-      const action = proposeAction(alert, decision);
-      const pending = await db.socApprovalAction.findFirst({
-        where: {
           caseId: socCase.id,
-          status: "PENDING",
-          actionType: action.actionType,
-          targetLabel: action.targetLabel,
+          provider: decision ? config!.provider : "RULES",
+          model: decision ? config!.model : "deterministic-v1",
+          status: llmError ? "FALLBACK" : "COMPLETED",
+          error: llmError,
+          stepsJson: [
+            { step: "enrich", detail: context.facts ? "Linked Digital Twin device found." : "No linked device." },
+            { step: "score", detail: decision ? `LLM verdict: ${decision.verdict}.` : "Rule-level heuristic." },
+            { step: "decide", detail: `Outcome: ${outcome}.` },
+          ],
+          outputJson: (decision ?? { summary }) as Prisma.InputJsonValue,
+          startedAt,
+          finishedAt: new Date(),
+          durationMs: Date.now() - startedAt.getTime(),
         },
       });
-      if (!pending) await db.socApprovalAction.create({ data: { ...action, caseId: socCase.id } });
-    }
 
-    const wantsTicket =
-      autoTicket !== "NONE" && (SEVERITY_RANK[socCase.severity] ?? 0) >= SEVERITY_RANK[autoTicket]!;
-    const ticketId = wantsTicket ? await createCaseTicket(db, socCase) : socCase.ticketId;
-    if (ticketId) await db.socAlertEvent.update({ where: { id: alert.id }, data: { ticketId } });
-    return socCase.id;
-  });
+      if (outcome === "NEEDS_YOU") {
+        const action = proposeAction(alert, decision);
+        const pending = await db.socApprovalAction.findFirst({
+          where: {
+            caseId: socCase.id,
+            status: "PENDING",
+            actionType: action.actionType,
+            targetLabel: action.targetLabel,
+          },
+        });
+        if (!pending) await db.socApprovalAction.create({ data: { ...action, caseId: socCase.id } });
+      }
 
-  if (outcome === "NEEDS_YOU" || (outcome === "ON_CASE" && (severity === "HIGH" || severity === "CRITICAL"))) {
+      const wantsTicket =
+        autoTicket !== "NONE" && (SEVERITY_RANK[socCase.severity] ?? 0) >= SEVERITY_RANK[autoTicket]!;
+      const ticketId = wantsTicket ? await createCaseTicket(db, socCase) : socCase.ticketId;
+      if (ticketId) await db.socAlertEvent.update({ where: { id: alert.id }, data: { ticketId } });
+
+      const shouldNotify =
+        (!correlated || escalated) &&
+        (outcome === "NEEDS_YOU" || (outcome === "ON_CASE" && (severity === "HIGH" || severity === "CRITICAL")));
+
+      return { outcome, caseId: socCase.id, shouldNotify };
+    }),
+  );
+
+  if (txResult.shouldNotify) {
     try {
       await notifyAlert({
         ruleId: alert.ruleId ?? "unknown",
@@ -500,7 +562,7 @@ async function investigate(alertId: string): Promise<TriageResult> {
     }
   }
 
-  return { alertId, outcome, caseId, usedLlm: decision !== null };
+  return { alertId, outcome: txResult.outcome, caseId: txResult.caseId, usedLlm: decision !== null };
 }
 
 /** Deletes old noise/excluded alerts that were never attached to a case. */

@@ -22,7 +22,7 @@ export const collectorSchema = z.strictObject({
   id,
   campusId: id,
   name: label,
-  mode: z.literal("MOCK"),
+  mode: z.enum(["MOCK", "LIVE"]),
 });
 
 export const scopeSchema = z.strictObject({
@@ -30,7 +30,7 @@ export const scopeSchema = z.strictObject({
   collectorId: id,
   name: label,
   networkDomain: label,
-  mode: z.literal("MOCK"),
+  mode: z.enum(["MOCK", "LIVE"]),
   cidrs: z.array(cidrSchema).min(1).max(16),
   exclusions: z.array(ipv4).max(MAX_DISCOVERY_TARGETS).default([]),
 }).superRefine((value, context) => {

@@ -4,6 +4,9 @@ import { FormEvent, PointerEvent, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
+import { Building3DViewer } from "@/components/spatial/building-3d-viewer";
+import type { SpatialEntityRef } from "@/domain/spatial/scene3d";
+
 type MapRecord = {
   id: string;
   name: string;
@@ -136,6 +139,8 @@ export function FloorMapEditor({
   );
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [viewMode, setViewMode] = useState<"2D" | "SPLIT" | "3D">("SPLIT");
+  const [selectedEntity, setSelectedEntity] = useState<SpatialEntityRef | null>(null);
   const [selectedDevice, setSelectedDevice] = useState("");
   const [drawingMode, setDrawingMode] = useState<DrawingMode>("PLACE");
   const [selectedZoneId, setSelectedZoneId] = useState(
@@ -396,7 +401,52 @@ export function FloorMapEditor({
     );
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[250px_1fr_280px]">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/80 px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Viewport
+          </span>
+          <div className="inline-flex rounded-lg border border-border bg-secondary/40 p-0.5">
+            {(
+              [
+                ["2D", "2D Plan"],
+                ["SPLIT", "2D + 3D Sync"],
+                ["3D", "3D View"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  viewMode === value
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                key={value}
+                onClick={() => setViewMode(value)}
+                type="button"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {selectedEntity && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="rounded-full border border-[#59cbe8]/45 bg-[#59cbe8]/12 px-2.5 py-0.5 font-medium text-[#59cbe8]">
+              Synced selection: {selectedEntity.kind}
+            </span>
+            <button
+              className="cursor-pointer text-muted-foreground hover:text-foreground"
+              onClick={() => setSelectedEntity(null)}
+              type="button"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-[250px_1fr_280px]">
       <aside className="space-y-4 rounded-xl border bg-card p-4">
         <h2 className="font-bold">Layers & inventory</h2>
         <label className="block text-sm">
@@ -638,7 +688,9 @@ export function FloorMapEditor({
           ))}
         </div>
       </aside>
-      <main className="overflow-auto rounded-xl border bg-black/30 p-4">
+      <main className="space-y-4 overflow-auto">
+        {viewMode !== "3D" && (
+        <div className="overflow-auto rounded-xl border bg-black/30 p-4">
         <div
           className="relative mx-auto origin-top-left"
           style={{
@@ -670,12 +722,22 @@ export function FloorMapEditor({
               .filter((zone) => zone.floorMapId === map.id)
               .map((zone) => {
                 const geometry = zone.geometryJson;
+                const isSelected =
+                  selectedEntity?.kind === "zone" && selectedEntity.id === zone.id;
                 if (geometry.type === "RECTANGLE")
                   return (
                     <rect
-                      className="fill-sky-500/20 stroke-sky-500"
+                      className={
+                        isSelected
+                          ? "cursor-pointer fill-[#59cbe8]/30 stroke-[#59cbe8] stroke-[2.5]"
+                          : "cursor-pointer fill-sky-500/20 stroke-sky-500"
+                      }
                       height={geometry.heightMeters / scale}
                       key={zone.id}
+                      onPointerDown={(event) => {
+                        event.stopPropagation();
+                        setSelectedEntity({ kind: "zone", id: zone.id, floorId: data.floor.id });
+                      }}
                       width={geometry.widthMeters / scale}
                       x={geometry.origin.x / scale}
                       y={geometry.origin.y / scale}
@@ -683,8 +745,16 @@ export function FloorMapEditor({
                   );
                 return (
                   <polygon
-                    className="fill-sky-500/20 stroke-sky-500"
+                    className={
+                      isSelected
+                        ? "cursor-pointer fill-[#59cbe8]/30 stroke-[#59cbe8] stroke-[2.5]"
+                        : "cursor-pointer fill-sky-500/20 stroke-sky-500"
+                    }
                     key={zone.id}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      setSelectedEntity({ kind: "zone", id: zone.id, floorId: data.floor.id });
+                    }}
                     points={toSvgPoints(geometry.rings[0] ?? [])}
                   />
                 );
@@ -701,13 +771,25 @@ export function FloorMapEditor({
                 />
               ) : null;
             })}
-            {data.rackPlacements.map((placement) => (
+            {data.rackPlacements.map((placement) => {
+              const isSelected =
+                selectedEntity?.kind === "rack" && selectedEntity.id === placement.id;
+              return (
               <g
+                className="cursor-pointer"
                 key={placement.id}
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  setSelectedEntity({ kind: "rack", id: placement.id, floorId: data.floor.id });
+                }}
                 transform={`rotate(${placement.rotationDegrees} ${placement.xMeters / scale} ${placement.yMeters / scale})`}
               >
                 <rect
-                  className="fill-violet-500/40 stroke-violet-300 stroke-[2]"
+                  className={
+                    isSelected
+                      ? "fill-[#59cbe8]/45 stroke-[#59cbe8] stroke-[3]"
+                      : "fill-violet-500/40 stroke-violet-300 stroke-[2]"
+                  }
                   height={placement.depthMeters / scale}
                   width={placement.widthMeters / scale}
                   x={
@@ -720,14 +802,19 @@ export function FloorMapEditor({
                   }
                 />
                 <text
-                  className="fill-violet-100 text-[9px] font-bold"
+                  className={
+                    isSelected
+                      ? "fill-[#59cbe8] text-[9px] font-bold"
+                      : "fill-violet-100 text-[9px] font-bold"
+                  }
                   x={placement.xMeters / scale + 5}
                   y={placement.yMeters / scale}
                 >
                   {placement.rack.code}
                 </text>
               </g>
-            ))}
+              );
+            })}
             {draftPoints.length > 0 && (
               <polyline
                 className={`fill-none stroke-[2] [stroke-dasharray:6_4] ${drawingMode === "ZONE" ? "stroke-sky-300" : "stroke-lime-400"}`}
@@ -747,26 +834,70 @@ export function FloorMapEditor({
                 r={4}
               />
             ))}
-            {markers.map((marker) => (
+            {markers.map((marker) => {
+              const isSelected =
+                selectedEntity?.kind === "device" &&
+                selectedEntity.id === marker.deviceInstanceId;
+              return (
               <g key={marker.id}>
+                {isSelected && (
+                  <circle
+                    cx={marker.x}
+                    cy={marker.y}
+                    fill="none"
+                    r={13}
+                    stroke="#59cbe8"
+                    strokeWidth={2.5}
+                  />
+                )}
                 <circle
-                  className="cursor-move fill-primary stroke-background"
+                  className={
+                    isSelected
+                      ? "cursor-move fill-[#59cbe8] stroke-background"
+                      : "cursor-move fill-primary stroke-background"
+                  }
                   cx={marker.x}
                   cy={marker.y}
-                  onPointerDown={(event) => move(marker, event)}
+                  onPointerDown={(event) => {
+                    setSelectedEntity({
+                      kind: "device",
+                      id: marker.deviceInstanceId,
+                      floorId: data.floor.id,
+                    });
+                    void move(marker, event);
+                  }}
                   r={8}
                 />
                 <text
-                  className="fill-foreground text-[10px]"
+                  className={
+                    isSelected
+                      ? "fill-[#59cbe8] text-[10px] font-bold"
+                      : "fill-foreground text-[10px]"
+                  }
                   x={marker.x + 10}
                   y={marker.y + 4}
                 >
                   {marker.device.hostname}
                 </text>
               </g>
-            ))}
+              );
+            })}
           </svg>
         </div>
+        </div>
+        )}
+        {viewMode !== "2D" && (
+          <Building3DViewer
+            activeFloorId={data.floor.id}
+            buildingId={data.floor.building.id}
+            onJumpToFloor={(targetId) =>
+              router.push(`/floors/${targetId}/map?scenarioId=${scenarioId}`)
+            }
+            onSelectEntity={setSelectedEntity}
+            scenarioId={scenarioId}
+            selectedEntity={selectedEntity}
+          />
+        )}
       </main>
       <aside className="space-y-4 rounded-xl border bg-card p-4">
         <h2 className="font-bold">Calibration</h2>
@@ -811,12 +942,23 @@ export function FloorMapEditor({
             Spatial layers ({data.spatialZones.length} zones ·{" "}
             {data.cableRoutes.length} routes)
           </h3>
-          {data.spatialZones.map((zone) => (
-            <div className="rounded border p-2 text-sm" key={zone.id}>
+          {data.spatialZones.map((zone) => {
+            const isSelected =
+              selectedEntity?.kind === "zone" && selectedEntity.id === zone.id;
+            return (
+            <button
+              className={`block w-full cursor-pointer rounded border p-2 text-left text-sm ${isSelected ? "border-[#59cbe8] bg-[#59cbe8]/10" : ""}`}
+              key={zone.id}
+              onClick={() =>
+                setSelectedEntity({ kind: "zone", id: zone.id, floorId: data.floor.id })
+              }
+              type="button"
+            >
               <span className="font-semibold">{zone.zone.code}</span>
               {zone.areaM2 !== null && ` · ${zone.areaM2.toFixed(2)} m²`}
-            </div>
-          ))}
+            </button>
+            );
+          })}
           {data.cableRoutes.map((route) => (
             <div className="rounded border p-2 text-sm" key={route.id}>
               <span className="font-semibold">{route.routeType}</span>
@@ -836,24 +978,35 @@ export function FloorMapEditor({
               </button>
             </div>
           ))}
-          {data.rackPlacements.map((placement) => (
-            <div className="rounded border p-2 text-sm" key={placement.id}>
+          {data.rackPlacements.map((placement) => {
+            const isSelected =
+              selectedEntity?.kind === "rack" && selectedEntity.id === placement.id;
+            return (
+            <div
+              className={`cursor-pointer rounded border p-2 text-sm ${isSelected ? "border-[#59cbe8] bg-[#59cbe8]/10" : ""}`}
+              key={placement.id}
+              onClick={() =>
+                setSelectedEntity({ kind: "rack", id: placement.id, floorId: data.floor.id })
+              }
+            >
               <span className="font-semibold">{placement.rack.code}</span> ·{" "}
               {placement.rack.rackUnits}U · {placement.zone.code}
               <button
                 className="ml-2 text-destructive"
-                onClick={() =>
-                  mutate(
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void mutate(
                     `/api/rack-placements/${placement.id}?scenarioId=${scenarioId}`,
                     "DELETE",
-                  )
-                }
+                  );
+                }}
                 type="button"
               >
                 Delete
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
         <form className="grid grid-cols-2 gap-2" onSubmit={createRiser}>
           <h3 className="col-span-2 font-semibold">Building riser</h3>
@@ -897,8 +1050,22 @@ export function FloorMapEditor({
           <h3 className="font-semibold">
             Placements ({data.placements.length})
           </h3>
-          {data.placements.map((placement) => (
-            <div className="rounded border p-2 text-sm" key={placement.id}>
+          {data.placements.map((placement) => {
+            const isSelected =
+              selectedEntity?.kind === "device" &&
+              selectedEntity.id === placement.deviceInstanceId;
+            return (
+            <div
+              className={`cursor-pointer rounded border p-2 text-sm ${isSelected ? "border-[#59cbe8] bg-[#59cbe8]/10" : ""}`}
+              key={placement.id}
+              onClick={() =>
+                setSelectedEntity({
+                  kind: "device",
+                  id: placement.deviceInstanceId,
+                  floorId: data.floor.id,
+                })
+              }
+            >
               <a
                 className="font-bold text-primary hover:underline"
                 href={`/inventory/${placement.deviceInstanceId}?scenarioId=${scenarioId}`}
@@ -922,7 +1089,8 @@ export function FloorMapEditor({
                 Delete
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
         <a
           className="block font-semibold text-primary hover:underline"
@@ -931,6 +1099,7 @@ export function FloorMapEditor({
           Open network topology →
         </a>
       </aside>
+      </div>
     </div>
   );
 }

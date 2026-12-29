@@ -211,8 +211,10 @@ export class PrismaDiscoveryRepository {
       if (run.finalizedHash === finalizedHash && run.leaseToken === input.leaseToken)
         return { runId: run.id, status: run.status, duplicate: true };
       requireLease(run, input.leaseToken);
-      if (input.sources.some((source) => source.source !== "MOCK"))
-        throw new AppError("MOCK_ONLY", "This release accepts mock evidence only.", 400);
+      if (run.scope.mode === "MOCK" && input.sources.some((source) => source.source !== "MOCK"))
+        throw new AppError("MOCK_ONLY", "Mock scope accepts mock evidence only.", 400);
+      if (run.scope.mode === "LIVE" && input.sources.some((source) => source.source === "MOCK"))
+        throw new AppError("LIVE_ONLY", "Live scope does not accept mock evidence.", 400);
       const batches = await tx.discoveryBatch.findMany({ where: { runId: run.id } });
       if (batches.length !== input.manifest.length || batches.some((batch) =>
         !input.manifest.some((item) => item.batchId === batch.batchId && item.checksum === batch.checksum)))
@@ -237,7 +239,7 @@ export class PrismaDiscoveryRepository {
       const now = new Date();
       await tx.discoveryRun.update({ where: { id: run.id }, data: {
         status: input.status, resultJson: asJson({ sources: input.sources, deviceCount: devices.size, directedLinkCount: links.length,
-          mode: "MOCK", manifest: input.manifest }),
+          mode: run.scope.mode, manifest: input.manifest }),
         finalizedHash, completedAt: now, leaseExpiresAt: null,
       } });
       await event(tx, run.id, actorId, "FINALIZED", { status: input.status, finalizedHash });
@@ -299,13 +301,17 @@ function validateBatch(payload: Omit<BatchInput, "leaseToken" | "runId">, run: R
   for (const device of payload.devices) {
     if (!addressInScope(device.ip, run.scope))
       throw new AppError("TARGET_OUTSIDE_SCOPE", "Observation address is outside the allowlist or excluded.", 400);
-    if (device.source !== "MOCK") throw new AppError("MOCK_ONLY", "Live evidence is not enabled.", 400);
+    if (run.scope.mode === "MOCK" && device.source !== "MOCK")
+      throw new AppError("MOCK_ONLY", "Mock scope accepts mock evidence only.", 400);
+    if (run.scope.mode === "LIVE" && device.source === "MOCK")
+      throw new AppError("LIVE_ONLY", "Live scope does not accept mock evidence.", 400);
     if (!validTime(device.seenAt)) throw new AppError("INVALID_OBSERVATION_TIME", "Observation is stale or in the future.", 400);
     if (new Set(device.interfaces.map((port) => port.id)).size !== device.interfaces.length)
       throw new AppError("DUPLICATE_INTERFACE", "Interface IDs must be unique per observation.", 400);
   }
   for (const link of payload.links) {
-    if (link.source !== "MOCK" || !validTime(link.seenAt) || Date.parse(link.expiresAt) <= Date.parse(link.seenAt) ||
+    const allowedLinkSource = run.scope.mode === "MOCK" ? link.source === "MOCK" : link.source === "LLDP";
+    if (!allowedLinkSource || !validTime(link.seenAt) || Date.parse(link.expiresAt) <= Date.parse(link.seenAt) ||
         Date.parse(link.expiresAt) - Date.parse(link.seenAt) > 2 * 60 * 60_000 || link.sourceDeviceId === link.targetDeviceId)
       throw new AppError("INVALID_LINK_EVIDENCE", "Invalid link source, timestamps or endpoints.", 400);
   }

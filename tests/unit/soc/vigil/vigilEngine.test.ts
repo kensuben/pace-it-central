@@ -207,6 +207,108 @@ describe("triage with no LLM configured", () => {
     expect(warnSpy).toHaveBeenCalledTimes(1);
     warnSpy.mockRestore();
   });
+
+  it("prevents duplicate cases when identical alerts are triaged concurrently", async () => {
+    const openCases: Array<Record<string, unknown>> = [];
+    const alertsById: Record<string, typeof alert> = {
+      a1: {
+        ...alert,
+        id: "a1",
+        ruleId: null as unknown as string,
+        ruleLevel: 12,
+        severity: "CRITICAL",
+        ruleDescription: "High severity vulnerability detected - CVE-2026-146241",
+        mitreIds: [],
+        agentName: "ubwsrv-01-2224",
+      },
+      a2: {
+        ...alert,
+        id: "a2",
+        ruleId: null as unknown as string,
+        ruleLevel: 12,
+        severity: "CRITICAL",
+        ruleDescription: "High severity vulnerability detected - CVE-2026-146241",
+        mitreIds: [],
+        agentName: "ubwsrv-01-2224",
+      },
+    };
+    db.socAlertEvent.findUniqueOrThrow!.mockImplementation(({ where }) =>
+      Promise.resolve(alertsById[where.id]),
+    );
+    db.socCase.findFirst!.mockImplementation(({ where }) => {
+      const titleFilter = (where.OR as Array<{ title?: { equals?: string } }>).find(
+        (clause) => clause.title?.equals,
+      )?.title?.equals;
+      const match = openCases.find(
+        (c) =>
+          String(c.title).toLowerCase() === String(titleFilter ?? "").toLowerCase(),
+      );
+      return Promise.resolve(match ?? null);
+    });
+    db.socCase.create!.mockImplementation(async ({ data }) => {
+      // Yield to force interleaving if the correlation lock were missing.
+      await Promise.resolve();
+      const created = { id: `c-${openCases.length + 1}`, caseNumber: openCases.length + 1, ticketId: null, ...data };
+      openCases.push(created);
+      return created;
+    });
+    db.socCase.update!.mockImplementation(({ where, data }) => {
+      const existing = openCases.find((c) => c.id === where.id)!;
+      Object.assign(existing, data);
+      return Promise.resolve(existing);
+    });
+    db.itTicket.create!.mockResolvedValue({ id: "t1" });
+
+    const [r1, r2] = await Promise.all([triageAlert("a1"), triageAlert("a2")]);
+    expect(db.socCase.create).toHaveBeenCalledTimes(1);
+    expect(r1?.caseId).toBe("c-1");
+    expect(r2?.caseId).toBe("c-1");
+    expect(notifyAlertMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("correlates Wazuh 5.0 vulnerability findings without ruleId/mitreIds by open case title", async () => {
+    const existingCase = {
+      id: "c-vuln",
+      caseNumber: 9,
+      title: "High severity vulnerability detected - CVE-2026-146241 on ubwsrv-01-2224",
+      severity: "HIGH",
+      riskScore: 70,
+      mitreIds: [],
+      ticketId: "t-9",
+      status: "OPEN",
+    };
+    db.socAlertEvent.findUniqueOrThrow!.mockResolvedValue({
+      ...alert,
+      id: "a-vuln",
+      ruleId: null,
+      ruleLevel: 12,
+      severity: "CRITICAL",
+      ruleDescription: "High severity vulnerability detected - CVE-2026-146241",
+      mitreIds: [],
+      agentName: "ubwsrv-01-2224",
+    });
+    db.socCase.findFirst!.mockResolvedValue(existingCase);
+    db.socCase.update!.mockImplementation(({ data }) => Promise.resolve({ ...existingCase, ...data }));
+
+    const result = await triageAlert("a-vuln");
+    expect(db.socCase.create).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ caseId: "c-vuln", outcome: "NEEDS_YOU" });
+    expect(db.socCase.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { notIn: ["RESOLVED", "CLOSED"] },
+          OR: expect.arrayContaining([
+            {
+              title: {
+                equals: "High severity vulnerability detected - CVE-2026-146241 on ubwsrv-01-2224",
+                mode: "insensitive",
+              },
+            },
+          ]),
+        }),
+      }),
+    );
+  });
 });
 
 describe("noise alert retention pruning", () => {
