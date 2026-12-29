@@ -6,7 +6,16 @@ import { canAccess, getSessionUser } from "@/server/auth";
 // Next 16 runs proxy on the Node.js runtime, so sessions are checked against PostgreSQL here.
 // This is what protects pre-existing pages and routes that do not call requireRole themselves.
 
-const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/api/auth/logout", "/api/health", "/favicon.ico"]);
+const PUBLIC_PATHS = new Set([
+  "/login",
+  "/api/auth/login",
+  "/api/auth/logout",
+  "/api/auth/oidc/status",
+  "/api/auth/oidc/start",
+  "/api/auth/oidc/callback",
+  "/api/health",
+  "/favicon.ico",
+]);
 // Discovery routes authenticate their own bearer tokens (collectors have no browser session).
 const DISCOVERY_PATH =
   /^\/api\/discovery(\/(collectors|scopes|runs(\/[^/]+(\/cancel)?)?|collector\/(claim|heartbeat|batches|finalize)))?$/;

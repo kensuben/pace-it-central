@@ -28,8 +28,9 @@ const PILLARS = [
 
 export default async function LoginPage({
   searchParams,
-}: Readonly<{ searchParams: Promise<{ redirect?: string | string[] }> }>) {
-  const { redirect } = await searchParams;
+}: Readonly<{ searchParams: Promise<{ redirect?: string | string[]; ssoError?: string | string[] }> }>) {
+  const { redirect, ssoError } = await searchParams;
+  const ssoErrorCode = Array.isArray(ssoError) ? ssoError[0] : ssoError;
 
   return (
     <main className="grid min-h-screen lg:grid-cols-12">
@@ -110,7 +111,7 @@ export default async function LoginPage({
             <p className="mt-1 text-sm text-muted-foreground">
               SOC Monitor · Digital Twin · IT Assets
             </p>
-            <LoginForm redirectTo={safeRedirectPath(redirect)} />
+            <LoginForm redirectTo={safeRedirectPath(redirect)} ssoError={ssoErrorCode} />
           </div>
 
           <p className="mt-6 text-center text-xs text-muted-foreground lg:hidden">

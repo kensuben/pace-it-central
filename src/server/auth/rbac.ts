@@ -16,7 +16,7 @@ const SOC_ANALYST_WRITES = [
 
 const IT_ENGINEER_WRITES = [
   // Digital Twin
-  "cable-routes", "catalog", "device-placements", "devices", "discovery", "drawing-pages", "drawings",
+  "buildings", "cable-routes", "catalog", "device-placements", "devices", "discovery", "drawing-pages", "drawings",
   "failure-simulations", "floor-maps", "floors", "inventory", "lags", "links", "network-config",
   "rack-design", "rack-placements", "racks", "risers", "scenarios", "spatial-zones", "subnets",
   "vendors", "vlan-memberships", "vlans",

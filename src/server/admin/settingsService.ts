@@ -80,6 +80,33 @@ const sectionSchemas = {
     autoTicketSeverity: z.enum(["CRITICAL", "HIGH", "NONE"]),
     investigationV2Mode: z.enum(["off", "shadow", "enforce"]).optional().default("enforce"),
   }),
+  sso: z
+    .strictObject({
+      enabled: flag,
+      providerName: line(80),
+      issuerUrl: line(500).refine(
+        (value) => !value || (value.startsWith("https://") && isSafePublicUrl(value)),
+        "Issuer URL must be a public https:// URL.",
+      ),
+      clientId: line(256),
+      clientSecret: secret,
+      clearClientSecret: clear,
+      allowedDomains: z
+        .array(
+          z
+            .string()
+            .trim()
+            .toLowerCase()
+            .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, "Enter valid domain names (e.g. pace.edu.vn)."),
+        )
+        .max(20)
+        .default(["pace.edu.vn"]),
+      autoProvision: flag,
+    })
+    .refine(
+      (value) => !value.enabled || (value.issuerUrl !== "" && value.clientId !== ""),
+      { message: "Issuer URL and Client ID are required when SSO is enabled.", path: ["issuerUrl"] },
+    ),
 };
 
 export const updateSettingsSchema = z
@@ -95,6 +122,7 @@ const SECRET_FIELDS: Record<SettingsKey, readonly string[]> = {
   smtp: ["password"],
   notifications: ["webhookUrl"],
   thresholds: [],
+  sso: ["clientSecret"],
 };
 
 const DEFAULTS: Record<SettingsKey, Record<string, unknown>> = {
@@ -108,6 +136,14 @@ const DEFAULTS: Record<SettingsKey, Record<string, unknown>> = {
     diskCritical: 90,
     autoTicketSeverity: "HIGH",
     investigationV2Mode: "enforce",
+  },
+  sso: {
+    enabled: false,
+    providerName: "Google Workspace / Entra ID",
+    issuerUrl: "",
+    clientId: "",
+    allowedDomains: ["pace.edu.vn"],
+    autoProvision: false,
   },
 };
 
@@ -153,6 +189,7 @@ export async function getSettings() {
     smtp: view("smtp"),
     notifications: view("notifications"),
     thresholds: view("thresholds"),
+    sso: view("sso"),
     // Presence only: which integrations environment variables would supply.
     environment: {
       wazuhApi: getWazuhApiCredentials() !== null,
@@ -172,6 +209,7 @@ function isEnabled(key: SettingsKey, config: Json): boolean {
   if (key === "llm") return config.enabled === true;
   if (key === "smtp") return Boolean(config.host);
   if (key === "notifications") return config.emailEnabled === true || config.slackEnabled === true;
+  if (key === "sso") return config.enabled === true;
   return true;
 }
 

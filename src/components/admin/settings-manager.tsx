@@ -13,6 +13,7 @@ const TABS = [
   { id: "llm", label: "Multi-LLM AI" },
   { id: "alerts", label: "Email & Alerts" },
   { id: "thresholds", label: "Thresholds" },
+  { id: "sso", label: "SSO (OIDC)" },
 ] as const;
 
 type Section = Record<string, unknown> & { saved: boolean; secretsUnreadable: boolean };
@@ -22,6 +23,7 @@ interface Settings {
   smtp: Section;
   notifications: Section;
   thresholds: Section;
+  sso: Section;
   environment: {
     wazuhApi: boolean;
     wazuhIndexer: boolean;
@@ -82,6 +84,7 @@ export function SettingsManager() {
               <NotificationsForm data={data} reload={settings.reload} />
             </div>
             <div hidden={tab !== "thresholds"}><ThresholdsForm data={data} reload={settings.reload} /></div>
+            <div hidden={tab !== "sso"}><SsoForm data={data} reload={settings.reload} /></div>
           </>
         )}
     </div>
@@ -321,6 +324,53 @@ function ThresholdsForm({ data, reload }: FormProps) {
       <Field label="Disk critical (%)"><input {...form.text("diskCritical")} {...percent} /></Field>
       <Field label="Create tickets automatically for"><Select {...form.text("autoTicketSeverity")} options={[{ value: "CRITICAL", label: "Critical only" }, { value: "HIGH", label: "High and critical" }, { value: "NONE", label: "Never" }]} /></Field>
       <Field label="SOC Investigation V2"><Select {...form.text("investigationV2Mode")} options={[{ value: "enforce", label: "Enforce (V2 priorities)" }, { value: "shadow", label: "Shadow (record only)" }, { value: "off", label: "Off (legacy)" }]} /></Field>
+    </SectionForm>
+  );
+}
+
+function SsoForm({ data, reload }: FormProps) {
+  const section = data.sso;
+  const form = useSection(
+    section,
+    ["enabled", "providerName", "issuerUrl", "clientId", "allowedDomains", "autoProvision"],
+    ["clientSecret"],
+  );
+  const body = () => ({
+    ...toBody(form.values),
+    allowedDomains: String(form.values.allowedDomains)
+      .split(/[\s,]+/)
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  });
+  const callbackUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/api/auth/oidc/callback`
+      : "https://itcentral.pace.edu.vn/api/auth/oidc/callback";
+  return (
+    <SectionForm
+      body={body}
+      form={form}
+      name="sso"
+      note={`Configure Google Workspace or Microsoft Entra ID with Redirect URI: ${callbackUrl}`}
+      reload={reload}
+      secrets={["clientSecret"]}
+      section={section}
+      title="Single Sign-On (OIDC)"
+    >
+      <Check form={form} label="Enable OIDC SSO login" name="enabled" />
+      <Check form={form} label="Auto-provision new users as VIEWER" name="autoProvision" />
+      <Field label="Provider label"><input {...form.text("providerName")} placeholder="Google Workspace" /></Field>
+      <Field label="Issuer URL (https://)"><input {...form.text("issuerUrl")} placeholder="https://accounts.google.com" /></Field>
+      <Field label="Client ID"><input {...form.text("clientId")} autoComplete="off" /></Field>
+      <SecretField form={form} label="Client secret" name="clientSecret" section={section} />
+      <Field label="Allowed email domains (one per line)">
+        <textarea
+          className={textareaClass}
+          onChange={(event) => form.set("allowedDomains", event.target.value)}
+          placeholder="pace.edu.vn"
+          value={String(form.values.allowedDomains)}
+        />
+      </Field>
     </SectionForm>
   );
 }

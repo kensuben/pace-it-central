@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { AppShell } from "@/components/app-shell";
 import { CreateDrawingForm } from "@/components/drawings/drawing-forms";
+import { GlbModelManager } from "@/components/drawings/glb-model-manager";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { listDrawingDocuments } from "@/server/services/drawingService";
 import { listDrawingUploadOptions } from "@/server/services/pdfIngestionService";
@@ -16,13 +17,25 @@ export default async function DrawingsPage() {
   const typedCampuses = campuses as Array<{
     id: string;
     code: string;
-    buildings: Array<{ id: string; code: string; name: string }>;
+    buildings: Array<{
+      id: string;
+      code: string;
+      name: string;
+      floors?: Array<{ id: string; code: string; name: string }>;
+    }>;
   }>;
   const locations = typedCampuses.flatMap((campus) =>
     campus.buildings.map((building) => ({
       campusId: campus.id,
       buildingId: building.id,
       label: `${campus.code} / ${building.code} — ${building.name}`,
+    })),
+  );
+  const buildingOptions = typedCampuses.flatMap((campus) =>
+    campus.buildings.map((building) => ({
+      id: building.id,
+      label: `${campus.code} / ${building.code} — ${building.name}`,
+      floors: building.floors ?? [],
     })),
   );
   return (
@@ -84,6 +97,7 @@ export default async function DrawingsPage() {
             </table>
           </CardContent>
         </Card>
+        <GlbModelManager buildings={buildingOptions} />
       </div>
     </AppShell>
   );

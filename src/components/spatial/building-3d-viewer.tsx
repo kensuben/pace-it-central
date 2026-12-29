@@ -178,6 +178,7 @@ export function Building3DViewer({
   const [mode, setMode] = useState<FloorIsolationMode>("XRAY");
   const [camera, setCamera] = useState<Camera3D>(DEFAULT_CAMERA_3D);
   const [hiddenFloorIds, setHiddenFloorIds] = useState<ReadonlySet<string>>(new Set());
+  const [showGlbInspector, setShowGlbInspector] = useState(false);
   const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
   useEffect(() => {
@@ -376,10 +377,14 @@ export function Building3DViewer({
             3D Building &amp; Floor Isolation
           </h2>
           {glbSummary && (
-            <span className="rounded-full border border-[#59cbe8]/35 bg-[#59cbe8]/10 px-2 py-0.5 text-[11px] text-[#59cbe8]">
+            <button
+              className="cursor-pointer rounded-full border border-[#59cbe8]/35 bg-[#59cbe8]/10 px-2 py-0.5 text-[11px] text-[#59cbe8] hover:bg-[#59cbe8]/20"
+              onClick={() => setShowGlbInspector((v) => !v)}
+              type="button"
+            >
               GLB {glbSummary.model.name}: {glbSummary.isolation.visibleNodes.length} visible ·{" "}
               {glbSummary.isolation.dimmedNodes.length} dim
-            </span>
+            </button>
           )}
         </div>
 
@@ -479,6 +484,48 @@ export function Building3DViewer({
               value={camera.floorExplodeMeters}
             />
           </label>
+        </div>
+      )}
+
+      {showGlbInspector && glbSummary && (
+        <div className="space-y-2 rounded-lg border border-[#59cbe8]/30 bg-[#0c1522] p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[#59cbe8]">
+              GLB Node Isolation Inspector — {glbSummary.model.name} ({mode})
+            </span>
+            <a
+              className="text-[#59cbe8] hover:underline"
+              href={`/api/buildings/${encodeURIComponent(buildingId)}/models-3d/${encodeURIComponent(glbSummary.model.id)}/asset`}
+            >
+              Download .glb ↓
+            </a>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <div>
+              <p className="font-semibold text-emerald-300">
+                Visible ({glbSummary.isolation.visibleNodes.length})
+              </p>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {glbSummary.isolation.visibleNodes.join(", ") || "—"}
+              </p>
+            </div>
+            <div>
+              <p className="font-semibold text-amber-300">
+                Dimmed ({glbSummary.isolation.dimmedNodes.length})
+              </p>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {glbSummary.isolation.dimmedNodes.join(", ") || "—"}
+              </p>
+            </div>
+            <div>
+              <p className="font-semibold text-slate-400">
+                Hidden ({glbSummary.isolation.hiddenNodes.length})
+              </p>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {glbSummary.isolation.hiddenNodes.join(", ") || "—"}
+              </p>
+            </div>
+          </div>
         </div>
       )}
 

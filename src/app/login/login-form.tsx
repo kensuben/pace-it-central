@@ -1,17 +1,55 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const inputClass =
   "mt-1.5 h-10 w-full rounded-lg border border-input bg-[#0c1522] px-3.5 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-[3px] focus:ring-ring/25";
 
-export function LoginForm({ redirectTo }: Readonly<{ redirectTo: string }>) {
+const SSO_ERROR_MESSAGES: Record<string, string> = {
+  sso_disabled: "Đăng nhập SSO chưa được bật trên hệ thống.",
+  idp_unreachable: "Không thể kết nối tới nhà cung cấp SSO.",
+  idp_denied: "Yêu cầu đăng nhập SSO đã bị hủy hoặc từ chối.",
+  invalid_state: "Phiên đăng nhập SSO không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.",
+  token_exchange_failed: "Trao đổi mã xác thực SSO thất bại.",
+  missing_id_token: "Nhà cung cấp SSO không trả về ID token.",
+  jwks_failed: "Không thể tải khóa xác minh từ nhà cung cấp SSO.",
+  domain_not_allowed: "Tên miền email của bạn không được phép đăng nhập SSO.",
+  account_not_found: "Tài khoản SSO chưa được tạo trên PACE IT Central. Liên hệ quản trị viên.",
+  account_disabled: "Tài khoản này đang bị vô hiệu hóa.",
+  verification_failed: "Không thể xác minh danh tính SSO.",
+};
+
+export function LoginForm({
+  redirectTo,
+  ssoError,
+}: Readonly<{ redirectTo: string; ssoError?: string }>) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [requiresTotp, setRequiresTotp] = useState(false);
   const [totpCode, setTotpCode] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [sso, setSso] = useState<{ enabled: boolean; providerName: string | null }>({
+    enabled: false,
+    providerName: null,
+  });
+  const [error, setError] = useState<string | null>(
+    ssoError ? (SSO_ERROR_MESSAGES[ssoError] ?? "Đăng nhập SSO thất bại.") : null,
+  );
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/auth/oidc/status", { cache: "no-store", signal: controller.signal })
+      .then(async (response) =>
+        response.ok
+          ? ((await response.json()) as { enabled: boolean; providerName: string | null })
+          : null,
+      )
+      .then((data) => {
+        if (data?.enabled) setSso(data);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -145,6 +183,22 @@ export function LoginForm({ redirectTo }: Readonly<{ redirectTo: string }>) {
         >
           Quay lại đăng nhập
         </button>
+      )}
+
+      {!requiresTotp && sso.enabled && (
+        <div className="pt-2">
+          <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>hoặc</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+          <a
+            className="flex h-10 w-full items-center justify-center rounded-lg border border-[#2885f1]/45 bg-[#2885f1]/10 px-4 text-sm font-semibold text-[#59cbe8] transition-colors hover:bg-[#2885f1]/20"
+            href={`/api/auth/oidc/start?redirect=${encodeURIComponent(redirectTo)}`}
+          >
+            Đăng nhập bằng SSO ({sso.providerName ?? "OIDC"})
+          </a>
+        </div>
       )}
     </form>
   );
