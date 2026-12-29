@@ -161,6 +161,159 @@ export async function getCase(caseId: string) {
   };
 }
 
+export const bulkUpdateCasesSchema = z
+  .object({
+    caseIds: z.array(id).min(1).max(50),
+    status: z.enum(["OPEN", "INVESTIGATING", "CONTAINED", "RESOLVED", "CLOSED"]).optional(),
+    assignedToId: id.nullable().optional(),
+  })
+  .refine((v) => v.status !== undefined || v.assignedToId !== undefined, "Nothing to update.");
+
+export async function listPendingApprovals() {
+  return getPrismaClient().socApprovalAction.findMany({
+    where: { status: "PENDING" },
+    orderBy: { createdAt: "asc" },
+    take: 100,
+    include: {
+      case: {
+        select: { id: true, caseNumber: true, title: true, severity: true, priority: true, status: true },
+      },
+    },
+  });
+}
+
+export async function bulkUpdateCases(body: unknown, actor: Actor) {
+  const { caseIds, status, assignedToId } = parseInput(bulkUpdateCasesSchema, body);
+  const uniqueIds = [...new Set(caseIds)];
+
+  return getPrismaClient().$transaction(async (db) => {
+    if (assignedToId !== undefined && assignedToId !== null) {
+      const user = await db.user.findUnique({ where: { id: assignedToId } });
+      if (!user?.isActive || (user.role !== "ADMIN" && user.role !== "SOC_ANALYST")) {
+        throw new AppError("INVALID_ASSIGNEE", "The assignee must be an active analyst or admin.", 400);
+      }
+    }
+
+    const cases = await db.socCase.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true, status: true },
+    });
+
+    let updated = 0;
+    const skipped: string[] = [];
+    for (const item of cases) {
+      try {
+        if (assignedToId !== undefined) {
+          await db.socCase.update({ where: { id: item.id }, data: { assignedToId } });
+        }
+        if (status) {
+          await applyStatus(db, item.id, item.status, status);
+        }
+        updated += 1;
+      } catch {
+        skipped.push(item.id);
+      }
+    }
+
+    await audit(db, actor, "SOC_CASES_BULK_UPDATED", "SocCase", uniqueIds[0]!, {
+      caseIds: uniqueIds,
+      status,
+      assignedToId,
+      updated,
+      skipped,
+    });
+
+    return { requested: uniqueIds.length, updated, skipped };
+  });
+}
+
+export interface SocOperationalKpis {
+  mttaMinutes: number | null;
+  mttrMinutes: number | null;
+  slaBreachedCount: number;
+  slaDueSoonCount: number;
+  autoTriageRatePct: number;
+  noiseReductionPct: number;
+}
+
+export async function computeSocOperationalKpis(now = new Date()): Promise<SocOperationalKpis> {
+  const prisma = getPrismaClient();
+  const since30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const dueSoonCutoff = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+
+  const [slaBreachedCount, slaDueSoonCount, resolvedCases, recentAlerts] = await Promise.all([
+    prisma.socCase.count({
+      where: {
+        status: { notIn: ["RESOLVED", "CLOSED"] },
+        reviewDueAt: { lt: now },
+      },
+    }),
+    prisma.socCase.count({
+      where: {
+        status: { notIn: ["RESOLVED", "CLOSED"] },
+        reviewDueAt: { gte: now, lte: dueSoonCutoff },
+      },
+    }),
+    prisma.socCase.findMany({
+      where: { resolvedAt: { gte: since30d } },
+      select: { createdAt: true, resolvedAt: true },
+      take: 200,
+    }),
+    prisma.socAlertEvent.groupBy({
+      by: ["outcome"],
+      where: { occurredAt: { gte: since30d } },
+      _count: { _all: true },
+    }),
+  ]);
+
+  let mttrMinutes: number | null = null;
+  if (resolvedCases.length > 0) {
+    const totalMs = resolvedCases.reduce((sum, c) => {
+      if (!c.resolvedAt) return sum;
+      return sum + Math.max(0, c.resolvedAt.getTime() - c.createdAt.getTime());
+    }, 0);
+    mttrMinutes = Math.round(totalMs / resolvedCases.length / 60_000);
+  }
+
+  let totalAlerts = 0;
+  let autoHandled = 0;
+  let noiseSuppressed = 0;
+  for (const row of recentAlerts) {
+    const count = row._count._all;
+    totalAlerts += count;
+    if (row.outcome !== "WAITING_TRIAGE" && row.outcome !== "STILL_WORKING") {
+      autoHandled += count;
+    }
+    if (row.outcome === "DISMISSED_NOISE" || row.outcome === "EXCLUDED" || row.outcome === "RESOLVED_AUTO") {
+      noiseSuppressed += count;
+    }
+  }
+
+  const triagedSamples = await prisma.socAlertEvent.findMany({
+    where: { triagedAt: { gte: since30d } },
+    select: { createdAt: true, triagedAt: true },
+    orderBy: { triagedAt: "desc" },
+    take: 200,
+  });
+  let mttaMinutes: number | null = null;
+  if (triagedSamples.length > 0) {
+    const totalMs = triagedSamples.reduce((sum, a) => {
+      if (!a.triagedAt) return sum;
+      return sum + Math.max(0, a.triagedAt.getTime() - a.createdAt.getTime());
+    }, 0);
+    mttaMinutes = Math.round((totalMs / triagedSamples.length / 60_000) * 10) / 10;
+  }
+
+  return {
+    mttaMinutes,
+    mttrMinutes,
+    slaBreachedCount,
+    slaDueSoonCount,
+    autoTriageRatePct: totalAlerts > 0 ? Math.round((autoHandled / totalAlerts) * 100) : 0,
+    noiseReductionPct: totalAlerts > 0 ? Math.round((noiseSuppressed / totalAlerts) * 100) : 0,
+  };
+}
+
 export async function createCase(body: unknown, actor: Actor) {
   const { alertIds, ...data } = parseInput(createCaseSchema, body);
   return getPrismaClient().$transaction(async (db) => {
