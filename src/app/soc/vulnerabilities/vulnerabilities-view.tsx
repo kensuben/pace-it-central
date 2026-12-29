@@ -1,6 +1,6 @@
 "use client";
 
-import { Download } from "lucide-react";
+import { Download, Layers, List, Search } from "lucide-react";
 import { useState } from "react";
 import {
   Bar,
@@ -38,7 +38,7 @@ import {
   Unavailable,
 } from "@/components/soc/ui";
 import { Button } from "@/components/ui/button";
-import type { VulnerabilityResult } from "@/server/soc/vulnerabilityService";
+import type { VulnerabilityResult, VulnViewMode } from "@/server/soc/vulnerabilityService";
 import type { WazuhAgent } from "@/server/soc/wazuhClient";
 
 const SEVERITIES = [
@@ -55,7 +55,6 @@ const COLORS: Record<string, string> = {
   Low: "#0ea5e9",
 };
 const LIMIT = 50;
-const SAMPLE = 500;
 
 type Response = Partial<VulnerabilityResult> &
   Pick<VulnerabilityResult, "items" | "total" | "stats"> & {
@@ -64,18 +63,16 @@ type Response = Partial<VulnerabilityResult> &
   };
 
 export function VulnerabilitiesView() {
+  const [view, setView] = useState<VulnViewMode>("grouped");
   const [severity, setSeverity] = useState("");
   const [agentId, setAgentId] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const debounced = useDebounced(search.trim());
-  const filters = { severity, agentId, search: debounced };
+  const filters = { severity, agentId, search: debounced, view };
   const { data, error } = useApi<Response>(
     `/api/soc/vulnerabilities${buildQuery({ ...filters, page, limit: LIMIT })}`,
   );
-  const sample = useApi<Response>(
-    `/api/soc/vulnerabilities${buildQuery({ ...filters, limit: SAMPLE })}`,
-  ).data;
   const agents =
     useApi<{ agents: WazuhAgent[] }>("/api/soc/agents").data?.agents ?? [];
 
@@ -83,62 +80,111 @@ export function VulnerabilitiesView() {
     name,
     value,
   }));
-  const byAgent = new Map<string, number>();
-  for (const item of sample?.items ?? []) {
-    const name = item.agentName ?? item.agentId ?? "unknown";
-    byAgent.set(name, (byAgent.get(name) ?? 0) + 1);
-  }
-  const topAgents = [...byAgent]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
+
+  const topAgents =
+    data?.topAgents && data.topAgents.length > 0
+      ? data.topAgents.slice(0, 8)
+      : (() => {
+          const byAgent = new Map<string, number>();
+          for (const item of data?.items ?? []) {
+            const name = item.agentName ?? item.agentId ?? "unknown";
+            byAgent.set(name, (byAgent.get(name) ?? 0) + 1);
+          }
+          return [...byAgent]
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 8);
+        })();
+
   const reset = (set: (value: string) => void) => (value: string) => {
     set(value);
+    setPage(1);
+  };
+
+  const groups = data?.groups ?? [];
+  const hasExportableRows = view === "grouped" ? groups.length > 0 : Boolean(data?.items.length);
+
+  const inspectPackage = (packageFamily: string, targetAgentId: string | null) => {
+    setView("raw");
+    setSearch(packageFamily === "linux-kernel" ? "linux-image-" : packageFamily);
+    if (targetAgentId) setAgentId(targetAgentId);
     setPage(1);
   };
 
   return (
     <>
       <PageHeader
-        description="CVE findings reported by Wazuh"
+        description="CVE findings deduplicated into actionable remediation packages"
         title="Vulnerabilities"
       >
         {data?.source && (
           <Badge>
             {data.source === "indexer"
-              ? "Source: Wazuh Indexer (4.8+)"
+              ? "Source: Wazuh Indexer"
               : "Source: Wazuh Manager API"}
           </Badge>
         )}
         <Button
-          disabled={!data?.items.length}
-          onClick={() =>
-            downloadCsv(
-              "vulnerabilities.csv",
-              [
-                "CVE",
-                "Severity",
-                "CVSS",
-                "Package",
-                "Version",
-                "Agent",
-                "Detected",
-                "Description",
-                "Reference",
-              ],
-              (data?.items ?? []).map((v) => [
-                v.cve,
-                v.severity,
-                v.score,
-                v.packageName,
-                v.packageVersion,
-                v.agentName ?? v.agentId,
-                v.detectedAt,
-                v.description,
-                v.reference,
-              ]),
-            )
-          }
+          disabled={!hasExportableRows}
+          onClick={() => {
+            if (view === "grouped") {
+              downloadCsv(
+                "vulnerabilities-grouped.csv",
+                [
+                  "Package Family",
+                  "Sub-packages",
+                  "Version",
+                  "Agent",
+                  "Kernel Status",
+                  "Highest Severity",
+                  "Max CVSS",
+                  "CVE Count",
+                  "Sample CVEs",
+                  "Recommended Action",
+                ],
+                groups.map((g) => [
+                  g.packageFamily,
+                  g.packageNames.join(", "),
+                  g.packageVersion,
+                  g.agentName ?? g.agentId,
+                  g.isKernel ? (g.inactiveKernel ? "Inactive Kernel" : "Active Kernel") : "Package",
+                  g.highestSeverity,
+                  g.maxScore,
+                  g.cveCount,
+                  g.sampleCves.join(", "),
+                  g.recommendedAction,
+                ]),
+              );
+            } else {
+              downloadCsv(
+                "vulnerabilities.csv",
+                [
+                  "CVE",
+                  "Severity",
+                  "CVSS",
+                  "Package",
+                  "Version",
+                  "Kernel Status",
+                  "Agent",
+                  "Detected",
+                  "Description",
+                  "Reference",
+                ],
+                (data?.items ?? []).map((v) => [
+                  v.cve,
+                  v.severity,
+                  v.score,
+                  v.packageName,
+                  v.packageVersion,
+                  v.isKernel ? (v.inactiveKernel ? "Inactive Kernel" : "Active Kernel") : "Package",
+                  v.agentName ?? v.agentId,
+                  v.detectedAt,
+                  v.description,
+                  v.reference,
+                ]),
+              );
+            }
+          }}
           size="sm"
           type="button"
         >
@@ -177,7 +223,7 @@ export function VulnerabilitiesView() {
             </div>
           </Panel>
           <Panel
-            description={`Among the first ${SAMPLE} matching findings, highest score first`}
+            description="Aggregated across all matching findings on the indexer"
             title="Top agents"
           >
             <div className="h-64">
@@ -212,8 +258,32 @@ export function VulnerabilitiesView() {
           </Panel>
         </div>
       )}
-      <Panel title="Findings">
-        <div className="mb-4 flex flex-wrap gap-2">
+      <Panel title={view === "grouped" ? "Remediation packages" : "Raw CVE findings"}>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+            <Button
+              onClick={() => {
+                setView("grouped");
+                setPage(1);
+              }}
+              size="sm"
+              type="button"
+              variant={view === "grouped" ? "default" : "ghost"}
+            >
+              <Layers size={14} /> Grouped by Package
+            </Button>
+            <Button
+              onClick={() => {
+                setView("raw");
+                setPage(1);
+              }}
+              size="sm"
+              type="button"
+              variant={view === "raw" ? "default" : "ghost"}
+            >
+              <List size={14} /> Raw CVE List
+            </Button>
+          </div>
           <input
             aria-label="Search vulnerabilities"
             className={`${inputClass} flex-1`}
@@ -237,8 +307,102 @@ export function VulnerabilitiesView() {
             value={agentId}
           />
         </div>
+
+        {data && view === "grouped" && (data.totalGroups ?? 0) > 0 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <span>
+              <strong className="text-foreground">{data.total.toLocaleString()}</strong> raw CVE findings collapsed into{" "}
+              <strong className="text-foreground">{(data.totalGroups ?? 0).toLocaleString()}</strong> remediation packages
+            </span>
+            {(data.inactiveKernelCount ?? 0) > 0 && (
+              <span className="font-medium text-amber-400">
+                {data.inactiveKernelCount} inactive kernel package group(s) detected — safe to review for{" "}
+                <code>apt autoremove --purge</code>
+              </span>
+            )}
+          </div>
+        )}
+
         {!data ? (
           !error && <Loading />
+        ) : view === "grouped" ? (
+          groups.length === 0 ? (
+            <EmptyState title="No remediation packages to show" />
+          ) : (
+            <DataTable
+              headers={[
+                "Package family",
+                "Severity",
+                "Max CVSS",
+                "CVEs",
+                "Agent",
+                "Detected",
+                "Action",
+              ]}
+            >
+              {groups.map((g) => (
+                <tr key={g.key}>
+                  <td className="max-w-md">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold">{g.packageFamily}</span>
+                      {g.kernelRelease && (
+                        <Badge>{g.kernelRelease}</Badge>
+                      )}
+                      {g.isKernel && g.inactiveKernel && (
+                        <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
+                          Inactive kernel
+                        </span>
+                      )}
+                      {g.isKernel && !g.inactiveKernel && g.runningKernel && (
+                        <span className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-medium text-sky-300">
+                          Running kernel
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">
+                      {g.packageNames.length > 1
+                        ? `${g.packageNames.length} sub-packages (${g.packageNames.slice(0, 3).join(", ")}${g.packageNames.length > 3 ? "…" : ""})`
+                        : g.packageVersion ?? "—"}
+                    </div>
+                    {g.sampleCves.length > 0 && (
+                      <div className="mt-0.5 text-[11px] text-muted-foreground/80">
+                        Top CVEs: {g.sampleCves.slice(0, 3).join(", ")}
+                        {g.cveCount > 3 ? ` +${(g.cveCount - 3).toLocaleString()} more` : ""}
+                      </div>
+                    )}
+                    {g.recommendedAction && (
+                      <code className="mt-1 block truncate text-[11px] text-primary/90">
+                        {g.recommendedAction}
+                      </code>
+                    )}
+                  </td>
+                  <td>
+                    <SeverityBadge severity={g.highestSeverity} />
+                  </td>
+                  <td>{g.maxScore ?? "—"}</td>
+                  <td>
+                    <span className="inline-flex items-center rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                      {g.cveCount.toLocaleString()}
+                    </span>
+                  </td>
+                  <td>{g.agentName ?? g.agentId ?? "—"}</td>
+                  <td className="whitespace-nowrap">
+                    {formatDateTime(g.latestDetectedAt)}
+                  </td>
+                  <td>
+                    <Button
+                      onClick={() => inspectPackage(g.packageFamily, g.agentId)}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      <Search size={13} /> Inspect CVEs
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </DataTable>
+          )
         ) : data.items.length === 0 ? (
           <EmptyState title="No vulnerabilities to show" />
         ) : (
@@ -278,7 +442,14 @@ export function VulnerabilitiesView() {
                   </td>
                   <td>{v.score ?? "—"}</td>
                   <td>
-                    {v.packageName ?? "—"}{" "}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{v.packageName ?? "—"}</span>
+                      {v.inactiveKernel && (
+                        <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
+                          Inactive kernel
+                        </span>
+                      )}
+                    </div>
                     <span className="text-xs text-muted-foreground">
                       {v.packageVersion}
                     </span>
@@ -296,7 +467,7 @@ export function VulnerabilitiesView() {
           limit={LIMIT}
           onPage={setPage}
           page={page}
-          total={data?.total ?? 0}
+          total={view === "grouped" ? (data?.totalGroups ?? 0) : (data?.total ?? 0)}
         />
       </Panel>
     </>

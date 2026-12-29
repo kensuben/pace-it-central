@@ -24,6 +24,14 @@ import {
   type RiskAssessmentV2,
   type SourceRuleLevel,
 } from "./riskPolicyEngine";
+import {
+  buildVulnExactDedupKey,
+  buildVulnRemediationCaseTitle,
+  buildVulnRemediationKey,
+  dedupeNormalizedAlertsInBatch,
+  mergeVulnCaseRollup,
+  type VulnCaseRollup,
+} from "./vulnDedup";
 
 const NOISE_LEVEL = 5;
 const HIGH_LEVEL = 10;
@@ -63,8 +71,20 @@ export function buildCaseTitle(
 }
 
 export function buildCorrelationLockKey(
-  alert: Pick<SocAlertEvent, "agentId" | "agentName" | "srcIp" | "mitreIds" | "ruleId" | "ruleDescription">,
+  alert: Pick<
+    SocAlertEvent,
+    "agentId" | "agentName" | "srcIp" | "mitreIds" | "ruleId" | "ruleDescription" | "packageName" | "packageVersion" | "cveId" | "eventClass"
+  >,
 ): string {
+  const remediationKey = buildVulnRemediationKey({
+    agentId: alert.agentId,
+    agentName: alert.agentName,
+    packageName: alert.packageName,
+    packageVersion: alert.packageVersion,
+    cveId: alert.cveId ?? extractCveId(alert as SocAlertEvent),
+    eventClass: alert.eventClass,
+  });
+  if (remediationKey) return `soc-case:${remediationKey}`;
   const host = (alert.agentId ?? alert.agentName ?? alert.srcIp ?? "global").trim().toLowerCase();
   const eventKey = (alert.mitreIds[0] ?? alert.ruleId ?? alert.ruleDescription.slice(0, 120))
     .trim()
@@ -106,19 +126,61 @@ function stripNul<T>(value: T): T {
   return value;
 }
 
-/** Idempotent on (sourceId, externalId): known alerts keep their triage state. */
+/** Idempotent on (sourceId, externalId) and suppresses duplicate open CVEs via dedupKey. */
 export async function ingestAlerts(alerts: NormalizedAlert[], sourceId: string) {
-  if (alerts.length === 0) return { received: 0, inserted: 0 };
-  const { count } = await getPrismaClient().socAlertEvent.createMany({
-    data: alerts.map((alert) => ({
+  if (alerts.length === 0) return { received: 0, inserted: 0, deduplicated: 0 };
+  const prisma = getPrismaClient();
+  const { unique, droppedCount } = dedupeNormalizedAlertsInBatch(alerts);
+
+  const keyed = unique.map((alert) => ({
+    alert,
+    dedupKey: buildVulnExactDedupKey({
+      agentId: alert.agentId,
+      agentName: alert.agentName,
+      packageName: alert.packageName,
+      packageVersion: alert.packageVersion,
+      cveId: alert.cveId,
+    }),
+  }));
+
+  const candidateKeys = [...new Set(keyed.map((entry) => entry.dedupKey).filter((k): k is string => k !== null))];
+  let existingKeys = new Set<string>();
+  if (candidateKeys.length > 0 && typeof prisma.socAlertEvent.findMany === "function") {
+    const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const rows =
+      (await prisma.socAlertEvent.findMany({
+        where: {
+          sourceId,
+          dedupKey: { in: candidateKeys },
+          OR: [
+            { case: { status: { notIn: ["RESOLVED", "CLOSED"] } } },
+            { caseId: null, occurredAt: { gte: recentCutoff } },
+          ],
+        },
+        select: { dedupKey: true },
+      })) ?? [];
+    existingKeys = new Set(rows.map((r) => r.dedupKey).filter((k): k is string => Boolean(k)));
+  }
+
+  const toInsert = keyed.filter((entry) => !entry.dedupKey || !existingKeys.has(entry.dedupKey));
+  const dbDeduped = keyed.length - toInsert.length;
+  const deduplicated = droppedCount + dbDeduped;
+
+  if (toInsert.length === 0) {
+    return { received: alerts.length, inserted: 0, deduplicated };
+  }
+
+  const { count } = await prisma.socAlertEvent.createMany({
+    data: toInsert.map(({ alert, dedupKey }) => ({
       ...stripNul(alert),
+      dedupKey,
       rawJson: stripNul(alert.rawJson) as Prisma.InputJsonValue,
       sourceId,
       outcome: "WAITING_TRIAGE" as const,
     })),
     skipDuplicates: true,
   });
-  return { received: alerts.length, inserted: count };
+  return { received: alerts.length, inserted: count, deduplicated };
 }
 
 // ---------------------------------------------------------------------------
@@ -381,7 +443,22 @@ function toTriageInput(alert: SocAlertEvent, context: AlertContext): TriageInput
 // Cases, approvals and tickets
 // ---------------------------------------------------------------------------
 
-async function findCorrelatedCase(db: Db, alert: SocAlertEvent): Promise<SocCase | null> {
+async function findCorrelatedCase(
+  db: Db,
+  alert: SocAlertEvent,
+  remediationKey: string | null = null,
+): Promise<SocCase | null> {
+  if (remediationKey) {
+    const byRemediation = await db.socCase.findFirst({
+      where: {
+        remediationKey,
+        status: { notIn: ["RESOLVED", "CLOSED"] },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    if (byRemediation) return byRemediation;
+  }
+
   const mitreId = alert.mitreIds[0];
   const orClauses: Prisma.SocCaseWhereInput[] = [
     { title: { equals: buildCaseTitle(alert), mode: "insensitive" } },
@@ -562,11 +639,41 @@ async function investigate(alertId: string): Promise<TriageResult> {
     return { alertId, outcome: "EXCLUDED", caseId: null, usedLlm: false };
   }
 
+  const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
+  const eventClass = inferEventClass(alert);
+  const cveId = extractCveId(alert);
+  const remediationKey = buildVulnRemediationKey({
+    agentId: alert.agentId,
+    agentName: alert.agentName,
+    packageName: alert.packageName,
+    packageVersion: alert.packageVersion,
+    cveId,
+    eventClass,
+  });
+
+  // Delta-only LLM skip: avoid burning tokens when coalescing same/lower-severity CVEs into an open package case.
+  let skippedLlmForRollup = false;
+  if (eventClass === "VULNERABILITY" && remediationKey) {
+    const existingOpenCase = await prisma.socCase.findFirst({
+      where: {
+        remediationKey,
+        status: { notIn: ["RESOLVED", "CLOSED"] },
+      },
+      select: { id: true, severity: true },
+    });
+    if (
+      existingOpenCase &&
+      (SEVERITY_RANK[severity] ?? 0) <= (SEVERITY_RANK[existingOpenCase.severity] ?? 0)
+    ) {
+      skippedLlmForRollup = true;
+    }
+  }
+
   const context = await enrichAlertContext(alert);
   let config: LlmConfig | null = null;
   let decision: TriageDecision | null = null;
   let llmError: string | null = null;
-  if (alert.ruleLevel >= NOISE_LEVEL) {
+  if (alert.ruleLevel >= NOISE_LEVEL && !skippedLlmForRollup) {
     try {
       config = await getLlmConfig();
       if (config) {
@@ -580,9 +687,6 @@ async function investigate(alertId: string): Promise<TriageResult> {
   }
 
   const { autoTicketSeverity: autoTicket, investigationV2Mode } = await getThresholdsConfig();
-  const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
-  const eventClass = inferEventClass(alert);
-  const cveId = extractCveId(alert);
   const sourceRuleLevel = asSourceRuleLevel(alert.sourceRuleLevel);
 
   const evidence: EvidenceRecord[] = [
@@ -621,10 +725,14 @@ async function investigate(alertId: string): Promise<TriageResult> {
 
   let assessment: RiskAssessmentV2 | null = null;
   let ctiRefs: string[] = [];
+  let ctiCvssScore: number | null = null;
+  let ctiKevListed = false;
   if (investigationV2Mode !== "off") {
     if (eventClass === "VULNERABILITY" && cveId) {
       const cti = await enrichCveContext(cveId, alert.agentId);
       ctiRefs = cti.references;
+      ctiCvssScore = cti.cvssScore;
+      ctiKevListed = Boolean(cti.kevListed);
       evidence.push(...cti.evidence);
       assessment = evaluateVulnerabilityRisk({
         cveId,
@@ -683,7 +791,7 @@ async function investigate(alertId: string): Promise<TriageResult> {
         await rawExecutor.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
       }
 
-      const correlated = await findCorrelatedCase(db, alert);
+      const correlated = await findCorrelatedCase(db, alert, remediationKey);
       const outcome = classifyOutcome({
         ruleLevel: alert.ruleLevel,
         ruleGroups: alert.ruleGroups,
@@ -695,12 +803,58 @@ async function investigate(alertId: string): Promise<TriageResult> {
 
       if (outcome !== "ON_CASE" && outcome !== "NEEDS_YOU") {
         await db.socAlertEvent.update({ where: { id: alert.id }, data: verdict });
-        return { outcome, caseId: null as string | null, shouldNotify: false };
+        return {
+          outcome,
+          caseId: null as string | null,
+          shouldNotify: false,
+          cveCount: undefined as number | undefined,
+          kevListed: false,
+        };
       }
 
       const riskScore =
         validatedDecision?.riskScore ??
         (assessment ? Math.round((assessment.riskLow + assessment.riskHigh) / 2) : Math.min(100, Math.round((alert.ruleLevel / 15) * 100)));
+
+      const existingAssessment = (correlated?.assessmentJson ?? {}) as Record<string, unknown>;
+      const existingRollup =
+        eventClass === "VULNERABILITY" && existingAssessment.vulnRollup
+          ? (existingAssessment.vulnRollup as VulnCaseRollup)
+          : null;
+      const mergedRollup =
+        eventClass === "VULNERABILITY" && remediationKey
+          ? mergeVulnCaseRollup(existingRollup, {
+              cveId,
+              packageName: alert.packageName,
+              packageVersion: alert.packageVersion,
+              severity,
+              cvssScore: ctiCvssScore,
+              kevListed: ctiKevListed,
+            })
+          : null;
+
+      const vulnTitle =
+        mergedRollup && alert.packageName
+          ? buildVulnRemediationCaseTitle({
+              packageName: alert.packageName,
+              packageVersion: alert.packageVersion,
+              agentName: alert.agentName,
+              srcIp: alert.srcIp,
+              cveId,
+              cveCount: mergedRollup.rollup.totalCveCount,
+              inactiveKernel: mergedRollup.rollup.inactiveKernel,
+            })
+          : null;
+
+      const mergedAssessmentJson =
+        assessment || mergedRollup
+          ? ({
+              ...(existingAssessment ?? {}),
+              ...(assessment ? { ...assessment, references: ctiRefs } : {}),
+              ...(mergedRollup ? { vulnRollup: mergedRollup.rollup } : {}),
+            } as unknown as Prisma.InputJsonValue)
+          : undefined;
+
       const v2CaseFields =
         investigationV2Mode !== "off" && assessment
           ? {
@@ -714,10 +868,12 @@ async function investigate(alertId: string): Promise<TriageResult> {
               assetLinkStatus: context.assetLinkStatus,
               assetLinkReason: context.assetLinkReason,
               evidenceJson: evidence as unknown as Prisma.InputJsonValue,
-              assessmentJson: { ...assessment, references: ctiRefs } as unknown as Prisma.InputJsonValue,
+              ...(mergedAssessmentJson ? { assessmentJson: mergedAssessmentJson } : {}),
               reviewDueAt: new Date(assessment.reviewDueAt),
             }
-          : {};
+          : mergedAssessmentJson
+            ? { eventClass, assessmentJson: mergedAssessmentJson }
+            : {};
 
       let socCase: SocCase;
       let escalated = false;
@@ -726,6 +882,8 @@ async function investigate(alertId: string): Promise<TriageResult> {
         socCase = await db.socCase.update({
           where: { id: correlated.id },
           data: {
+            ...(vulnTitle ? { title: vulnTitle } : {}),
+            ...(remediationKey && !correlated.remediationKey ? { remediationKey } : {}),
             severity: escalated ? severity : correlated.severity,
             riskScore: Math.max(riskScore, correlated.riskScore ?? 0),
             mitreIds: [...new Set([...correlated.mitreIds, ...alert.mitreIds])],
@@ -736,13 +894,14 @@ async function investigate(alertId: string): Promise<TriageResult> {
       } else {
         socCase = await db.socCase.create({
           data: {
-            title: buildCaseTitle(alert),
+            title: vulnTitle ?? buildCaseTitle(alert),
             summary,
             status: outcome === "NEEDS_YOU" ? "NEEDS_APPROVAL" : "OPEN",
             severity,
             confidence,
             riskScore,
             mitreIds: alert.mitreIds,
+            remediationKey,
             deviceInstanceId: context.deviceInstanceId,
             assetProfileId: context.assetProfileId,
             aiVerdict: validatedDecision?.verdict ?? null,
@@ -758,9 +917,11 @@ async function investigate(alertId: string): Promise<TriageResult> {
           provider: validatedDecision ? config!.provider : "RULES",
           model: validatedDecision
             ? config!.model
-            : investigationV2Mode !== "off"
-              ? "deterministic-v2"
-              : "deterministic-v1",
+            : skippedLlmForRollup
+              ? "vuln-rollup-skip"
+              : investigationV2Mode !== "off"
+                ? "deterministic-v2"
+                : "deterministic-v1",
           status: llmError ? "FALLBACK" : "COMPLETED",
           error: llmError,
           stepsJson: [
@@ -777,7 +938,9 @@ async function investigate(alertId: string): Promise<TriageResult> {
                 ? `Policy ${assessment.policyVersion}: ${assessment.environmentalRisk} (${assessment.riskLowExact}-${assessment.riskHighExact}), priority ${assessment.effectivePriority}.`
                 : validatedDecision
                   ? `LLM verdict: ${validatedDecision.verdict}.`
-                  : "Rule-level heuristic.",
+                  : skippedLlmForRollup
+                    ? `Coalesced into open remediation case (${mergedRollup?.rollup.totalCveCount ?? 1} CVEs); LLM skipped.`
+                    : "Rule-level heuristic.",
             },
             {
               step: "validate",
@@ -812,11 +975,20 @@ async function investigate(alertId: string): Promise<TriageResult> {
       const ticketId = wantsTicket ? await createCaseTicket(db, socCase) : socCase.ticketId;
       if (ticketId) await db.socAlertEvent.update({ where: { id: alert.id }, data: { ticketId } });
 
-      const shouldNotify =
-        (!correlated || escalated) &&
-        (outcome === "NEEDS_YOU" || (outcome === "ON_CASE" && (severity === "HIGH" || severity === "CRITICAL")));
+      const newKevDetected = Boolean(mergedRollup?.newKevDetected);
+      const isVulnCoalesced = Boolean(correlated && eventClass === "VULNERABILITY" && remediationKey);
+      const shouldNotify = isVulnCoalesced
+        ? escalated || newKevDetected
+        : (!correlated || escalated) &&
+          (outcome === "NEEDS_YOU" || (outcome === "ON_CASE" && (severity === "HIGH" || severity === "CRITICAL")));
 
-      return { outcome, caseId: socCase.id, shouldNotify };
+      return {
+        outcome,
+        caseId: socCase.id,
+        shouldNotify,
+        cveCount: mergedRollup?.rollup.totalCveCount,
+        kevListed: ctiKevListed || Boolean(mergedRollup?.rollup.kevCveIds.length),
+      };
     }),
   );
 
@@ -830,6 +1002,10 @@ async function investigate(alertId: string): Promise<TriageResult> {
         agentIp: alert.agentIp ?? undefined,
         srcIp: alert.srcIp ?? undefined,
         timestamp: alert.occurredAt.toISOString(),
+        eventClass,
+        remediationKey: remediationKey ?? undefined,
+        cveCount: txResult.cveCount,
+        kevListed: txResult.kevListed,
       });
     } catch (error) {
       console.warn(

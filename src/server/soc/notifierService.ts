@@ -4,6 +4,7 @@ import { buildAlertEmail, getSmtpSettings, sendEmail, type AlertNotification } f
 import { asText, loadIntegration } from "./wazuhClient";
 
 const COOLDOWN_MS = 5 * 60_000;
+const VULN_COOLDOWN_MS = 24 * 60 * 60_000;
 const COOLDOWN_MAX = 1000;
 const cooldowns = new Map<string, number>();
 
@@ -17,13 +18,13 @@ export function resetNotifierCooldowns(): void {
   cooldowns.clear();
 }
 
-/** Reserves the slot; false while the same channel/rule/target is cooling down. */
-function reserve(key: string): boolean {
+/** Reserves the slot; false while the same channel/key is cooling down. */
+function reserve(key: string, cooldownMs = COOLDOWN_MS): boolean {
   const now = Date.now();
   if ((cooldowns.get(key) ?? 0) > now) return false;
   cooldowns.delete(key);
   if (cooldowns.size >= COOLDOWN_MAX) cooldowns.delete(cooldowns.keys().next().value as string);
-  cooldowns.set(key, now + COOLDOWN_MS);
+  cooldowns.set(key, now + cooldownMs);
   return true;
 }
 
@@ -33,7 +34,11 @@ function whitelist(value: unknown): string[] {
 }
 
 async function postWebhook(url: string, alert: AlertNotification): Promise<void> {
-  const text = `[SOC] Level ${alert.level} rule ${alert.ruleId}: ${alert.ruleDescription} (agent ${alert.agentName ?? "n/a"}, source ${alert.srcIp ?? "n/a"})`;
+  const badges: string[] = [];
+  if (alert.cveCount && alert.cveCount > 1) badges.push(`[${alert.cveCount} CVEs grouped]`);
+  if (alert.kevListed) badges.push("[CISA KEV]");
+  const suffix = badges.length > 0 ? ` ${badges.join(" ")}` : "";
+  const text = `[SOC] Level ${alert.level} rule ${alert.ruleId}: ${alert.ruleDescription} (agent ${alert.agentName ?? "n/a"}, source ${alert.srcIp ?? "n/a"})${suffix}`;
   // Slack treats <...> as links and mentions.
   const slackSafe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const response = await fetch(url, {
@@ -56,9 +61,13 @@ export async function notifyAlert(
   if ([alert.srcIp, alert.agentIp].some((ip) => ip && ignored.includes(ip))) return { suppressed: true, results: [] };
 
   const target = alert.agentName || alert.agentIp || alert.srcIp || "unknown";
+  const isVuln = alert.eventClass === "VULNERABILITY" || Boolean(alert.remediationKey);
+  const cooldownMs = isVuln ? VULN_COOLDOWN_MS : COOLDOWN_MS;
   const deliver = async (channel: Channel, send: () => Promise<void>): Promise<ChannelResult> => {
-    const key = `${channel}:${alert.ruleId}:${target}`;
-    if (!reserve(key)) return { channel, status: "cooldown" };
+    const key = isVuln
+      ? `${channel}:${alert.kevListed ? "vuln-kev" : "vuln"}:${alert.remediationKey ?? target}`
+      : `${channel}:${alert.ruleId}:${target}`;
+    if (!reserve(key, cooldownMs)) return { channel, status: "cooldown" };
     try {
       await send();
       return { channel, status: "sent" };

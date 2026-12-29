@@ -236,7 +236,11 @@ describe("triage with no LLM configured", () => {
       Promise.resolve(alertsById[where.id]),
     );
     db.socCase.findFirst!.mockImplementation(({ where }) => {
-      const titleFilter = (where.OR as Array<{ title?: { equals?: string } }>).find(
+      if (where.remediationKey) {
+        const match = openCases.find((c) => c.remediationKey === where.remediationKey);
+        return Promise.resolve(match ?? null);
+      }
+      const titleFilter = (where.OR as Array<{ title?: { equals?: string } }> | undefined)?.find(
         (clause) => clause.title?.equals,
       )?.title?.equals;
       const match = openCases.find(
@@ -296,15 +300,8 @@ describe("triage with no LLM configured", () => {
     expect(db.socCase.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
+          remediationKey: "vuln:001:cve:CVE-2026-146241",
           status: { notIn: ["RESOLVED", "CLOSED"] },
-          OR: expect.arrayContaining([
-            {
-              title: {
-                equals: "High severity vulnerability detected - CVE-2026-146241 on ubwsrv-01-2224",
-                mode: "insensitive",
-              },
-            },
-          ]),
         }),
       }),
     );
@@ -335,7 +332,7 @@ describe("ingestion and human closure", () => {
   it("queues new alerts as WAITING_TRIAGE and skips duplicates", async () => {
     db.socAlertEvent.createMany!.mockResolvedValue({ count: 0 });
     const incoming = { ...alert, externalId: "x", severity: "LOW" as const };
-    await expect(ingestAlerts([incoming], "s1")).resolves.toEqual({ received: 1, inserted: 0 });
+    await expect(ingestAlerts([incoming], "s1")).resolves.toEqual({ received: 1, inserted: 0, deduplicated: 0 });
     expect(db.socAlertEvent.createMany!.mock.calls[0]![0]).toMatchObject({
       skipDuplicates: true,
       data: [{ sourceId: "s1", outcome: "WAITING_TRIAGE" }],
@@ -534,5 +531,125 @@ describe("wazuh adapter", () => {
         },
       }),
     );
+  });
+});
+
+describe("vulnerability deduplication and remediation-unit coalescing", () => {
+  beforeEach(() => {
+    db.socAlertEvent.updateMany!.mockResolvedValue({ count: 1 });
+    db.socRule.findMany!.mockResolvedValue([]);
+    db.integrationConfig.findUnique!.mockResolvedValue({
+      key: "thresholds",
+      configJson: { autoTicketSeverity: "HIGH", investigationV2Mode: "off" },
+    });
+  });
+
+  it("drops exact duplicate CVE alerts within batch and already-open DB records", async () => {
+    const base = {
+      occurredAt: new Date("2026-12-29T08:00:00Z"),
+      ruleId: "23505",
+      ruleLevel: 12,
+      ruleDescription: "CVE-2026-139121 affects linux-image-6.8.0-163-generic",
+      ruleGroups: ["vulnerability-detector"],
+      mitreIds: [],
+      agentId: "001",
+      agentName: "ubllmsrv-01",
+      agentIp: "192.168.1.50",
+      srcIp: null,
+      dstIp: null,
+      filePath: null,
+      severity: "HIGH" as const,
+      eventClass: "VULNERABILITY",
+      packageName: "linux-image-6.8.0-163-generic",
+      packageVersion: "6.8.0-163.163",
+      rawJson: {},
+    };
+    const dup1 = { ...base, externalId: "id-1", cveId: "CVE-2026-139121" };
+    const dup2 = { ...base, externalId: "id-2", cveId: "CVE-2026-139121" };
+    const alreadyOpen = { ...base, externalId: "id-3", cveId: "CVE-2026-89558" };
+    const fresh = { ...base, externalId: "id-4", cveId: "CVE-2026-99999" };
+
+    // Simulate id-3 already existing in open alerts
+    db.socAlertEvent.findMany!.mockImplementationOnce(async ({ where }: { where: { dedupKey: { in: string[] } } }) => {
+      return [{ dedupKey: where.dedupKey.in[1] }];
+    });
+    db.socAlertEvent.createMany!.mockResolvedValueOnce({ count: 2 });
+
+    const res = await ingestAlerts([dup1, dup2, alreadyOpen, fresh], "src-1");
+    expect(res).toEqual({ received: 4, inserted: 2, deduplicated: 2 });
+    expect(db.socAlertEvent.createMany!.mock.calls[0]![0].data).toHaveLength(2);
+    expect(db.socAlertEvent.createMany!.mock.calls[0]![0].data.map((d: { externalId: string }) => d.externalId)).toEqual([
+      "id-1",
+      "id-4",
+    ]);
+    expect(db.socAlertEvent.createMany!.mock.calls[0]![0].data[0].dedupKey).toMatch(/^cve:/);
+  });
+
+  it("coalesces new CVEs into existing open remediation case, skips LLM, and suppresses duplicate notifications", async () => {
+    getLlmConfigMock.mockResolvedValue({ provider: "GEMINI", model: "gemini-2.5-flash", apiKey: "k" });
+    const existingCase = {
+      id: "case-kernel-1",
+      caseNumber: 12,
+      title: "Patch linux-kernel (6.8.0-163-generic) on ubllmsrv-01 (CVE-2026-139121)",
+      summary: "Existing kernel case",
+      status: "NEEDS_APPROVAL",
+      severity: "HIGH",
+      riskScore: 70,
+      mitreIds: [],
+      remediationKey: "vuln:001:linux-kernel:6.8.0-163-generic",
+      ticketId: "t-1",
+      deviceInstanceId: null,
+      assetProfileId: null,
+      assessmentJson: {
+        vulnRollup: {
+          packageFamily: "linux-kernel",
+          packageNames: ["linux-image-6.8.0-163-generic"],
+          packageVersions: ["6.8.0-163.163"],
+          isKernel: true,
+          kernelRelease: "6.8.0-163-generic",
+          inactiveKernel: false,
+          cveIds: ["CVE-2026-139121"],
+          totalCveCount: 1,
+          bySeverity: { HIGH: 1 },
+          maxCvss: 9.8,
+          kevCveIds: [],
+          recommendedAction: "sudo apt update && sudo apt upgrade linux-image-generic && sudo reboot",
+        },
+      },
+    };
+    db.socAlertEvent.findUniqueOrThrow!.mockResolvedValue({
+      ...alert,
+      id: "a-vuln-2",
+      ruleId: "23505",
+      ruleLevel: 12,
+      ruleDescription: "CVE-2026-89558 affects linux-modules-6.8.0-163-generic",
+      ruleGroups: ["vulnerability-detector"],
+      mitreIds: [],
+      agentId: "001",
+      agentName: "ubllmsrv-01",
+      eventClass: "VULNERABILITY",
+      cveId: "CVE-2026-89558",
+      packageName: "linux-modules-6.8.0-163-generic",
+      packageVersion: "6.8.0-163.163",
+      severity: "HIGH",
+      occurredAt: new Date("2026-12-29T12:00:00Z"), // 4h later, outside legacy 1h window
+    });
+    db.socCase.findFirst!.mockResolvedValue(existingCase);
+    db.socCase.update!.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...existingCase,
+      ...data,
+    }));
+
+    const result = await triageAlert("a-vuln-2");
+    expect(result).toMatchObject({ outcome: "NEEDS_YOU", caseId: "case-kernel-1", usedLlm: false });
+    expect(getLlmConfigMock).not.toHaveBeenCalled();
+    expect(generateJsonWithLlmMock).not.toHaveBeenCalled();
+    expect(db.socCase.create).not.toHaveBeenCalled();
+    expect(db.itTicket.create).not.toHaveBeenCalled();
+    expect(notifyAlertMock).not.toHaveBeenCalled();
+    expect(db.socCase.update!.mock.calls[0]![0].data.title).toBe(
+      "Patch linux-kernel (6.8.0-163-generic) on ubllmsrv-01 (2 CVEs)",
+    );
+    expect(db.socCaseRun.create!.mock.calls[0]![0].data.model).toBe("vuln-rollup-skip");
   });
 });

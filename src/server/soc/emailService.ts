@@ -23,6 +23,10 @@ export interface AlertNotification {
   agentIp?: string;
   srcIp?: string;
   timestamp?: string;
+  eventClass?: string;
+  remediationKey?: string;
+  cveCount?: number;
+  kevListed?: boolean;
 }
 
 export async function getSmtpSettings(): Promise<SmtpSettings | null> {
@@ -53,6 +57,8 @@ export function buildAlertEmail(alert: AlertNotification): { subject: string; ht
     ["Agent", alert.agentName],
     ["Agent IP", alert.agentIp],
     ["Source IP", alert.srcIp],
+    ["Grouped CVEs", alert.cveCount && alert.cveCount > 1 ? String(alert.cveCount) : undefined],
+    ["CISA KEV", alert.kevListed ? "YES (Actively Exploited)" : undefined],
     ["Time", alert.timestamp],
   ];
   const present = rows.filter(([, value]) => value);

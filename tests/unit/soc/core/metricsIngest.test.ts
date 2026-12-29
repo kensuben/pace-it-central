@@ -80,7 +80,7 @@ describe("metricsIngestService & POST /api/soc/metrics/ingest", () => {
     );
     expect(invalid.status).toBe(400);
 
-    const sampledAt = new Date("2026-12-28T08:40:00Z");
+    const sampledAt = new Date(Date.now() - 60_000);
     createMock.mockResolvedValueOnce({ id: "m1", agentId: "002", sampledAt });
 
     const ok = await POST(

@@ -1458,6 +1458,7 @@ model SocAlertEvent {
   cveId           String?
   packageName     String?
   packageVersion  String?
+  dedupKey        String?
   rawJson         Json
   outcome         SocAlertOutcome @default(WAITING_TRIAGE)
   confidence      Int?
@@ -1472,6 +1473,7 @@ model SocAlertEvent {
   case            SocCase?        @relation(fields: [caseId], references: [id], onDelete: SetNull)
 
   @@unique([sourceId, externalId])
+  @@index([sourceId, dedupKey])
   @@index([outcome, occurredAt])
   @@index([caseId])
   @@index([agentId])
@@ -1499,6 +1501,7 @@ model SocCase {
   assessmentJson        Json?
   reviewDueAt           DateTime?
   mitreIds              String[]
+  remediationKey     String?
   deviceInstanceId   String?
   assetProfileId     String?
   assignedToId       String?
@@ -1515,6 +1518,7 @@ model SocCase {
   approvals          SocApprovalAction[]
 
   @@index([status, createdAt])
+  @@index([remediationKey, status])
   @@index([assignedToId])
   @@index([deviceInstanceId])
 }

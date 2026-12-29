@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildAlertEmail } from "@/server/soc/emailService";
+import { buildAlertEmail, type AlertNotification } from "@/server/soc/emailService";
 import { notifyAlert, resetNotifierCooldowns } from "@/server/soc/notifierService";
 
 const store = vi.hoisted(() => ({ config: {} as Record<string, unknown> }));
@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const webhookStatus = async (input = alert) =>
+const webhookStatus = async (input: AlertNotification = alert) =>
   (await notifyAlert(input)).results.find((r) => r.channel === "webhook")?.status;
 
 describe("notifier", () => {
@@ -67,5 +67,28 @@ describe("notifier", () => {
     });
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;img src=x&gt;");
+  });
+
+  it("uses 24h remediationKey cooldown for vulnerabilities while allowing KEV escalation once", async () => {
+    const vulnAlert = {
+      ...alert,
+      eventClass: "VULNERABILITY",
+      remediationKey: "vuln:001:linux-kernel:6.8.0-163-generic",
+      cveCount: 42,
+      kevListed: false,
+    };
+    expect(await webhookStatus(vulnAlert)).toBe("sent");
+    expect(await webhookStatus({ ...vulnAlert, ruleId: "99999", cveCount: 43 })).toBe("cooldown");
+    expect(await webhookStatus({ ...vulnAlert, kevListed: true })).toBe("sent");
+    expect(await webhookStatus({ ...vulnAlert, kevListed: true })).toBe("cooldown");
+
+    const body = JSON.parse((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body as string);
+    expect(body.text).toContain("[42 CVEs grouped]");
+    expect(body.text).toContain("[CISA KEV]");
+
+    const email = buildAlertEmail({ ...vulnAlert, kevListed: true });
+    expect(email.html).toContain("Grouped CVEs");
+    expect(email.html).toContain("42");
+    expect(email.html).toContain("CISA KEV");
   });
 });
