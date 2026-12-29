@@ -7,9 +7,11 @@ import {
   linuxInstallCommand,
   linuxMetricsCollectorCommand,
   macosInstallCommand,
+  macosMetricsCollectorCommand,
   rhelInstallCommand,
   WAZUH_OFFICIAL_GPG_FPR,
   windowsInstallCommand,
+  windowsMetricsCollectorCommand,
 } from "@/app/soc/devices/enrollCommands";
 
 describe("enroll commands", () => {
@@ -137,5 +139,33 @@ describe("enroll commands", () => {
         ingestToken: "bad;id",
       }),
     ).toBeNull();
+  });
+
+  it("generates validated Windows PowerShell and macOS launchd direct metrics collectors", () => {
+    const opts = {
+      ingestUrl: "https://itcentral.pace.edu.vn/api/soc/metrics/ingest",
+      ingestToken: "0123456789abcdef0123456789abcdef",
+    };
+
+    const win = windowsMetricsCollectorCommand(opts);
+    expect(win).not.toBeNull();
+    expect(win).toContain("pace-metrics.ps1");
+    expect(win).toContain("PACE-Host-Metrics");
+    expect(win).toContain("Win32_OperatingSystem");
+    expect(win).toContain("Win32_LogicalDisk");
+    expect(win).toContain("-Strict");
+    expect(win).toContain(opts.ingestUrl);
+    expect(windowsMetricsCollectorCommand()).toBeNull();
+    expect(windowsMetricsCollectorCommand({ ...opts, ingestUrl: "https://bad;calc" })).toBeNull();
+
+    const mac = macosMetricsCollectorCommand(opts);
+    expect(mac).not.toBeNull();
+    expect(mac).toContain("cat <<'PACE_METRICS_MAC_EOF' > /tmp/pace-metrics-collector-macos.sh");
+    expect(mac).toContain("/Library/Ossec/wodles/metrics-collector.sh");
+    expect(mac).toContain("vn.edu.pace.metrics.plist");
+    expect(mac).toContain("PACE_METRICS_STRICT=1");
+    expect(mac).toContain(opts.ingestUrl);
+    expect(macosMetricsCollectorCommand()).toBeNull();
+    expect(macosMetricsCollectorCommand({ ...opts, ingestToken: "bad;id" })).toBeNull();
   });
 });

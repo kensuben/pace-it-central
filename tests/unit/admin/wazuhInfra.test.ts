@@ -61,6 +61,7 @@ describe("bundled Wazuh deployment stack", () => {
     const compose = readRepo("deploy/compose.wazuh.yaml");
     expect(compose).toContain("wazuh/wazuh-indexer:5.0.0");
     expect(compose).toContain("wazuh/wazuh-manager:5.0.0");
+    expect(compose).toContain("${WAZUH_INDEXER_JAVA_OPTS:--Xms3g -Xmx3g}");
     expect(compose).toContain('127.0.0.1:${WAZUH_INDEXER_PORT:-9200}:9200');
     expect(compose).toContain('127.0.0.1:${WAZUH_API_PORT:-55000}:55000/tcp');
     expect(compose).toContain("${WAZUH_AGENT_BIND_ADDRESS:-0.0.0.0}:1517:1517/tcp");
@@ -117,5 +118,24 @@ describe("bundled Wazuh deployment stack", () => {
     expect(sigma).toContain("attack.t1548.003");
     expect(sigma).toContain("level: high");
     expect(sigma).toContain("level: critical");
+  });
+
+  it("ships hardened production backup and restore scripts with SHA256 verification and no eval", () => {
+    const backup = readRepo("deploy/scripts/backup.sh");
+    expect(backup).not.toContain("\r\n");
+    expect(backup).toContain("set -euo pipefail");
+    expect(backup).toContain("umask 077");
+    expect(backup).toContain("pg_dump");
+    expect(backup).toContain("sha256sum");
+    expect(backup).toContain("BACKUP_RETENTION_DAYS");
+    expect(backup).not.toMatch(/^\s*(eval|source)\s+/m);
+
+    const restore = readRepo("deploy/scripts/restore.sh");
+    expect(restore).not.toContain("\r\n");
+    expect(restore).toContain("set -euo pipefail");
+    expect(restore).toContain('pg_restore -U "${pg_user}" -d "${pg_db}" --clean --if-exists --no-owner --no-privileges');
+    expect(restore).toContain("sha256sum -c");
+    expect(restore).toContain("--yes");
+    expect(restore).not.toMatch(/^\s*(eval|source)\s+/m);
   });
 });

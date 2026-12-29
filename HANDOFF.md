@@ -22,7 +22,8 @@
   - `7267d1a` — GHCR CI/CD hardening (`.gitattributes` LF rules, `deploy.sh` Postgres health wait, `:main` tag + `workflow_dispatch`, unit tests pushing coverage > 87%).
   - `29116f6` — IT Assets CSV Import (`src/server/itam/assetImportService.ts`, `/api/assets/import`, dry-run preview modal, Vietnamese/export header aliases, unit tests).
   - `4470ab6` — PACE 2025 Brand UI/UX Redesign (self-hosted Barlow / Noto Sans / JetBrains Mono, official PACE color system & geometric SVG logo, `AppShell` contextual sub-nav, split-screen `/login`, live executive KPI `/` overview, unified `/costs` and shared UI primitives).
-  - Production Deploy Hardening — `OBJECT_STORAGE_ALLOW_FILESYSTEM` opt-in for single-host Docker volumes in production and configurable `APP_BIND_ADDRESS` in `deploy/compose.prod.yaml`.
+  - **Production Deploy Hardening** — `OBJECT_STORAGE_ALLOW_FILESYSTEM` opt-in for single-host Docker volumes, configurable `APP_BIND_ADDRESS`, automated `deploy/scripts/backup.sh` & `deploy/scripts/restore.sh` with SHA256 checksums and retention.
+  - **Wazuh 5.0.0 Stack & Direct Metrics Ingest** — bundled `wazuh/wazuh-indexer:5.0.0` (OpenSearch 3, `-Xms3g -Xmx3g` default) + `wazuh/wazuh-manager:5.0.0` (TCP `1517` HTTPS, Enrollment Tokens API/UI with auto-prune after 3 business days, `userns-remap` UID/GID mapping, Sigma YAML rules), `POST /api/soc/metrics/ingest` → PostgreSQL `SocAgentMetric` (Linux `systemd` timer, Windows Scheduled Task, macOS `launchd`), and split-pane `/soc/tools` Real-time metrics UI with **Agent Groups & Agents** sidebar.
 
 ---
 

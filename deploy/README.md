@@ -62,52 +62,54 @@ docker compose --env-file .env -f compose.prod.yaml ps
 docker compose --env-file .env -f compose.prod.yaml logs --tail 50 soc-triage-worker itam-sync-worker
 ```
 
-## 6. Wazuh Manager + Indexer
+## 6. Wazuh 5.0.0 Manager + Indexer
 
 ### Option A — Bundled single-host Docker stack (`compose.wazuh.yaml`)
 
-If you do not have an existing Wazuh deployment, run the bundled **Wazuh 4.12.0 Manager + Indexer** stack on the same Docker host (separate Compose project `pace-wazuh` sharing `pace-digitaltwin_backend`, so app upgrades never restart Wazuh). Recommended minimum free RAM: 4–6 GB.
+If you do not have an existing Wazuh deployment, run the bundled **Wazuh 5.0.0 Manager + Indexer** stack on the same Docker host (separate Compose project `pace-wazuh` sharing `pace-digitaltwin_backend`, so app upgrades never restart Wazuh). Recommended minimum host RAM: 8 GB (`WAZUH_INDEXER_JAVA_OPTS=-Xms3g -Xmx3g` default prevents OpenSearch 3 `circuit_breaking_exception` during threat-intel/IOC sync).
 
-1. Set these values in `deploy/.env` (passwords must be 8–64 chars with upper, lower, digit, and symbol):
+1. Set these values in `deploy/.env` (Wazuh 5.0 password policy: 12–64 chars using `A-Z a-z 0-9 . , _ + : @ % ^ = ~ -` only):
 
    ```env
    WAZUH_API_URL=https://wazuh.manager:55000
-   WAZUH_API_USER=wazuh-wui
+   WAZUH_API_USER=wazuh
    WAZUH_API_PASSWORD=<strong-password>
    WAZUH_INDEXER_URL=https://wazuh.indexer:9200
    WAZUH_INDEXER_USER=admin
    WAZUH_INDEXER_PASSWORD=<strong-password>
    WAZUH_MANAGER_HOST=<vps-ip-or-dns>
+   WAZUH_MANAGER_EXTRA_SANS=<extra-ips-or-dns-comma-separated>
+   WAZUH_INDEXER_JAVA_OPTS=-Xms3g -Xmx3g
    WAZUH_TLS_VERIFY=true
    NODE_EXTRA_CA_CERTS=/certs/internal-ca.pem
    ```
 
-2. Run the bootstrap script (sets `vm.max_map_count=262144`, generates TLS certificates + bcrypt password hashes, copies `root-ca.pem` to `deploy/certs/internal-ca.pem`, mounts custom decoders/rules from `deploy/wazuh/`, validates rules with `wazuh-analysisd -t`, and recreates `app` + `soc-triage-worker`):
+2. Run the bootstrap script (sets `vm.max_map_count=262144`, generates TLS certificates + Docker secret credentials with automatic `userns-remap` ownership, copies `root-ca.pem` to `deploy/certs/internal-ca.pem`, applies ISM retention policy, and recreates `app` + `soc-triage-worker`):
 
    ```bash
    bash scripts/deploy-wazuh.sh /absolute/path/to/deploy
    ```
 
-   Ports `55000` (API) and `9200` (Indexer) bind to `127.0.0.1` only; `1514/tcp` and `1515/tcp` accept Wazuh agent connections. Re-run with `--rotate-passwords` after updating `WAZUH_INDEXER_PASSWORD` (and re-initialize the OpenSearch security index if needed).
+   Ports `55000` (API) and `9200` (Indexer) bind to `127.0.0.1` only; `1517/tcp` accepts Wazuh 5.0 HTTPS agent enrollment/communication. Note: Wazuh 5.0 removed built-in self-monitoring `agent 000`; install a normal `wazuh-agent` on the SOC host itself to collect host telemetry/alerts.
 
 ### Option B — External Wazuh server
 
-Follow [`infra/wazuh/README.md`](../infra/wazuh/README.md): install the decoder and rules on the manager, validate with `wazuh-analysisd -t`, restart, then install `metrics-collector.sh` on each Ubuntu agent. Without them, rule-based metrics are simply absent.
+Follow [`infra/wazuh/README.md`](../infra/wazuh/README.md). For live 1-minute CPU/RAM/Disk telemetry in `/soc/tools` (independent of Wazuh Engine custom decoders), run **Step 2 (PACE Host Metrics Collector)** from **SOC Monitor > Agents > Deploy Agent** on Linux, Windows, or macOS endpoints — samples push securely over `POST /api/soc/metrics/ingest` into PostgreSQL `SocAgentMetric`.
 
 ## 7. Backup and restore
 
-Back up before every migration and on a schedule, and copy off the host.
+Run `scripts/backup.sh` before every migration and on a daily cron schedule, and copy archives off the host:
 
 ```bash
-docker compose --env-file .env -f compose.prod.yaml exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > pace-$(date +%F).dump
+bash scripts/backup.sh /opt/pace-it-central/deploy /opt/pace-backups
+# Example daily cron (02:30, 14-day retention):
+# 30 2 * * * BACKUP_RETENTION_DAYS=14 bash /opt/pace-it-central/deploy/scripts/backup.sh /opt/pace-it-central/deploy /opt/pace-backups >> /var/log/pace-backup.log 2>&1
 ```
 
-Restore into an empty database (test this regularly), with the app and workers stopped:
+Restore from a verified `.dump` (checks sibling `SHA256SUMS-*.txt`, stops app/workers, restores PostgreSQL, restarts stack and waits for health checks):
 
 ```bash
-docker compose --env-file .env -f compose.prod.yaml exec -T postgres \
-  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < pace-YYYY-MM-DD.dump
+bash scripts/restore.sh /opt/pace-backups/pace-db-YYYYMMDDTHHMMSSZ.dump /opt/pace-it-central/deploy
 ```
 
 **Secrets:** integration secrets in the dump are encrypted and useless without `ENCRYPTION_KEY` (or `JWT_SECRET` when the former is empty). Keep the key in a password manager or vault, separate from the database backups.

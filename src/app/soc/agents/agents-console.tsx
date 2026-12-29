@@ -48,9 +48,11 @@ import {
   linuxInstallCommand,
   linuxMetricsCollectorCommand,
   macosInstallCommand,
+  macosMetricsCollectorCommand,
   rhelInstallCommand,
   WAZUH_OFFICIAL_GPG_FPR,
   windowsInstallCommand,
+  windowsMetricsCollectorCommand,
 } from "../devices/enrollCommands";
 
 type ConsoleTab = "agents" | "groups" | "deploy";
@@ -828,9 +830,17 @@ function DeployAgentPanel({
   const effectiveHost = hostOverride ?? managerHost;
   const effectiveVersion = versionOverride ?? managerVersion;
   const isV5 = isWazuhV5Version(effectiveVersion);
-  const tokensRes = useResource<{ available: boolean; tokens: WazuhEnrollmentToken[] }>(
-    isV5 ? "/api/soc/agents/tokens" : null,
-  );
+  const tokensRes = useResource<{
+    available: boolean;
+    tokens: Array<
+      WazuhEnrollmentToken & {
+        agentName?: string | null;
+        note?: string | null;
+        status?: "active" | "used" | "expired";
+      }
+    >;
+    prunedCount?: number;
+  }>(isV5 ? "/api/soc/agents/tokens" : null);
   const trimmedName = agentName.trim();
   const trimmedGroup = group.trim();
   const trimmedToken = enrollmentToken.trim();
@@ -868,6 +878,7 @@ function DeployAgentPanel({
           ttl: tokenTtl.trim() || "12h",
           maxUses: Number(tokenMaxUses) || 1,
           description: tokenDesc.trim() || undefined,
+          agentName: trimmedName || undefined,
           embedCa,
         },
       });
@@ -1026,7 +1037,7 @@ function DeployAgentPanel({
                 Wazuh 5.0 Enrollment Tokens
               </h3>
               <p className="text-xs text-muted-foreground">
-                Agents enroll over HTTPS port <span className="font-mono text-foreground">1517</span> with a scoped token (replaces 4.x <span className="font-mono">authd.pass</span>). Leave the token field blank above if you prefer entering it interactively via <span className="font-mono">/dev/tty</span> or <span className="font-mono">WAZUH_TOKEN_FILE</span>.
+                Agents enroll over HTTPS port <span className="font-mono text-foreground">1517</span> with a scoped token (replaces 4.x <span className="font-mono">authd.pass</span>). Leave the token field blank above if you prefer entering it interactively via <span className="font-mono">/dev/tty</span> or <span className="font-mono">WAZUH_TOKEN_FILE</span>. Newest first · Expired tokens are hidden and auto-purged after 3 business days.
               </p>
             </div>
             <Button onClick={tokensRes.reload} size="sm" type="button" variant="outline">
@@ -1083,22 +1094,33 @@ function DeployAgentPanel({
           )}
 
           {(tokensRes.data?.tokens.length ?? 0) > 0 && (
-            <div className="max-h-40 overflow-y-auto rounded-lg border border-border">
+            <div className="max-h-56 overflow-y-auto rounded-lg border border-border">
               <table className="w-full text-left text-xs">
                 <thead className="bg-white/[0.03] text-muted-foreground">
                   <tr>
+                    <th className="px-3 py-1.5">Agent</th>
                     <th className="px-3 py-1.5">ID / Desc</th>
                     <th className="px-3 py-1.5">Address</th>
                     <th className="px-3 py-1.5">Uses</th>
                     <th className="px-3 py-1.5">Expires</th>
+                    <th className="px-3 py-1.5">Status</th>
                     <th className="px-3 py-1.5" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
                   {tokensRes.data?.tokens.map((tk) => (
                     <tr key={tk.id}>
+                      <td className="px-3 py-1.5">
+                        {tk.agentName ? (
+                          <span className="rounded bg-[#0047af]/25 border border-[#59cbe8]/30 px-1.5 py-0.5 font-mono text-[11px] text-[#cfe8ff]">
+                            {tk.agentName}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-1.5 font-mono text-foreground">
-                        {tk.description ? `${tk.description} (${tk.id.slice(0, 8)})` : tk.id.slice(0, 12)}
+                        {tk.note ? `${tk.note} (${tk.id.slice(0, 8)})` : tk.id.slice(0, 12)}
                       </td>
                       <td className="px-3 py-1.5 font-mono text-muted-foreground">{tk.address}</td>
                       <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
@@ -1106,6 +1128,23 @@ function DeployAgentPanel({
                       </td>
                       <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
                         {formatTime(tk.expires)}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <Badge
+                          tone={
+                            tk.status === "expired"
+                              ? "red"
+                              : tk.status === "used"
+                                ? "amber"
+                                : "green"
+                          }
+                        >
+                          {tk.status === "expired"
+                            ? "Expired"
+                            : tk.status === "used"
+                              ? "Used"
+                              : "Active"}
+                        </Badge>
                       </td>
                       <td className="px-3 py-1.5 text-right">
                         {isAdmin && (
@@ -1219,6 +1258,20 @@ function DeployAgentPanel({
           command={linuxMetricsCollectorCommand(metricsCollector ?? undefined)}
           hint="Configure APP_BASE_URL/ALLOWED_ORIGIN and sign in as ADMIN to include direct 1-minute HTTPS telemetry settings."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (1m live CPU / RAM / Disk)"
+        />
+      )}
+      {osTab === "windows" && (
+        <CopyBlock
+          command={windowsMetricsCollectorCommand(metricsCollector ?? undefined)}
+          hint="Sign in as ADMIN with APP_BASE_URL/ALLOWED_ORIGIN configured to generate the Windows Scheduled Task collector."
+          title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (Windows Scheduled Task 60s)"
+        />
+      )}
+      {osTab === "macos" && (
+        <CopyBlock
+          command={macosMetricsCollectorCommand(metricsCollector ?? undefined)}
+          hint="Sign in as ADMIN with APP_BASE_URL/ALLOWED_ORIGIN configured to generate the macOS launchd collector."
+          title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (macOS launchd 60s)"
         />
       )}
     </div>
