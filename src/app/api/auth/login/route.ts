@@ -8,7 +8,8 @@ import {
   sessionCookieOptions,
 } from "@/server/auth";
 import { createRateLimiter } from "@/server/auth/rateLimit";
-import { hashPassword, verifyPassword } from "@/server/crypto";
+import { verifyTotpCode } from "@/server/auth/totp";
+import { decryptSecret, hashPassword, verifyPassword } from "@/server/crypto";
 import { getPrismaClient } from "@/server/db/client";
 import { AppError } from "@/server/errors";
 import { apiError } from "@/server/http/apiResponse";
@@ -16,6 +17,7 @@ import { apiError } from "@/server/http/apiResponse";
 const bodySchema = z.object({
   username: z.string().trim().min(1).max(254),
   password: z.string().min(1).max(256),
+  totpCode: z.string().trim().max(16).optional(),
 });
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -54,6 +56,20 @@ export async function POST(request: Request) {
       throw new AppError("INVALID_CREDENTIALS", "Invalid username or password.", 401);
     }
 
+    if (user.totpEnabled && user.totpSecretEnc) {
+      if (!parsed.data.totpCode) {
+        return NextResponse.json(
+          { authenticated: false, requiresTotp: true },
+          { status: 200, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const totpValid = verifyTotpCode(decryptSecret(user.totpSecretEnc), parsed.data.totpCode);
+      if (!totpValid) {
+        await recordAuthEvent("LOGIN_TOTP_FAILED", user.id, user.username);
+        throw new AppError("INVALID_TOTP", "Mã xác thực 2FA không đúng hoặc đã hết hạn.", 401);
+      }
+    }
+
     const cookie = await createSessionForUser(user, {
       ipAddress,
       userAgent: request.headers.get("user-agent"),
@@ -63,9 +79,9 @@ export async function POST(request: Request) {
     perClient.reset(clientKey);
     perAccount.reset(identifier);
 
-    const { id, username, email, name, role } = user;
+    const { id, username, email, name, role, totpEnabled } = user;
     const response = NextResponse.json(
-      { authenticated: true, user: { id, username, email, name, role } },
+      { authenticated: true, user: { id, username, email, name, role, totpEnabled } },
       { headers: { "Cache-Control": "no-store" } },
     );
     response.cookies.set(SESSION_COOKIE_NAME, cookie, sessionCookieOptions());

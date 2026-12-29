@@ -6,7 +6,7 @@ import { hashPassword } from "@/server/crypto";
 import { getPrismaClient } from "@/server/db/client";
 import { AppError } from "@/server/errors";
 
-// Explicit allow-list: passwordHash is never selected.
+// Explicit allow-list: passwordHash and totpSecretEnc are never selected.
 const USER_SELECT = {
   id: true,
   username: true,
@@ -15,6 +15,8 @@ const USER_SELECT = {
   role: true,
   isActive: true,
   lastLoginAt: true,
+  totpEnabled: true,
+  totpEnabledAt: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.UserSelect;
@@ -41,6 +43,7 @@ export const updateUserSchema = z
     role: role.optional(),
     isActive: z.boolean().optional(),
     newPassword: password.optional(),
+    resetTotp: z.literal(true).optional(),
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), "Nothing to update.");
 
@@ -106,29 +109,36 @@ async function assertNotLastAdmin(tx: Prisma.TransactionClient, target: { id: st
 }
 
 export async function updateUser(userId: string, input: unknown, actor: SessionUser) {
-  const { newPassword, ...changes } = updateUserSchema.parse(input);
+  const { newPassword, resetTotp, ...changes } = updateUserSchema.parse(input);
   const losesAdmin = changes.isActive === false || (changes.role !== undefined && changes.role !== "ADMIN");
   if (userId === actor.id && losesAdmin) {
     throw new AppError("SELF_LOCKOUT", "You cannot deactivate or demote your own account.", 409);
   }
   const passwordHash = newPassword === undefined ? undefined : hashPassword(newPassword);
+  const totpPatch = resetTotp
+    ? { totpSecretEnc: null, totpEnabled: false, totpEnabledAt: null }
+    : {};
 
   return guardedTransaction(async (tx) => {
     const before = await loadTarget(tx, userId);
     if (losesAdmin) await assertNotLastAdmin(tx, before);
     const user = await tx.user.update({
       where: { id: userId },
-      data: { ...changes, passwordHash },
+      data: { ...changes, passwordHash, ...totpPatch },
       select: USER_SELECT,
     });
-    if (passwordHash !== undefined || changes.isActive === false) {
+    if (passwordHash !== undefined || changes.isActive === false || resetTotp) {
       await tx.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
     }
     await tx.auditLog.create({
       data: {
         ...auditData(actor, "admin.user.update", userId),
         beforeJson: snapshot(before),
-        afterJson: { ...snapshot(user), passwordReset: passwordHash !== undefined },
+        afterJson: {
+          ...snapshot(user),
+          passwordReset: passwordHash !== undefined,
+          totpReset: Boolean(resetTotp),
+        },
       },
     });
     return user;

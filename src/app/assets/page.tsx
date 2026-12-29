@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Download, FileSignature, Laptop, Link2, Plug, Plus, ShieldAlert, Upload, UserX } from "lucide-react";
+import { CheckCircle2, Download, FileSignature, FileText, Laptop, Link2, Plug, Plus, ShieldAlert, Upload, UserX } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -42,6 +42,7 @@ export default function AssetsPage() {
           {canEdit && <Button onClick={() => setImporting(true)} type="button" variant="outline"><Upload size={16} />Import CSV</Button>}
           <a className={buttonVariants({ variant: "outline" })} download href={`/api/assets${buildQuery({ ...filters, format: "csv" })}`}><Download size={16} />Export CSV</a>
           <Link className={buttonVariants({ variant: "outline" })} href="/assets/contracts"><FileSignature size={16} />Contracts &amp; Licenses</Link>
+          <Link className={buttonVariants({ variant: "outline" })} href="/soc/reports"><FileText size={16} />Executive Report</Link>
           {user?.role === "ADMIN" && <Link className={buttonVariants({ variant: "outline" })} href="/admin/integrations"><Plug size={16} />Sync GLPI / Jira</Link>}
         </PageHeader>
         {user && !canEdit && <ReadOnlyNotice />}

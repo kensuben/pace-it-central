@@ -1,6 +1,7 @@
 import type { UserRole } from "@/generated/prisma/client";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const SELF_SERVICE_PATHS = new Set(["/api/auth/totp"]);
 
 // Mutation allow-lists (deny by default). Values are the first path segments under /api.
 const SOC_ANALYST_WRITES = [
@@ -39,6 +40,7 @@ export function isAdminOnlyPath(pathname: string): boolean {
 export function canAccess(role: UserRole, method: string, pathname: string): boolean {
   if (role === "ADMIN") return true;
   if (!Object.hasOwn(WRITES, role)) return false;
+  if (SELF_SERVICE_PATHS.has(pathname)) return true;
   if (isAdminOnlyPath(pathname)) return false;
   if (SAFE_METHODS.has(method.toUpperCase())) return true;
   return WRITES[role].some(

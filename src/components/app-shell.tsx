@@ -40,6 +40,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 
+import { TotpSecurityModal } from "@/components/auth/totp-security-modal";
 import { PaceLogo } from "@/components/brand/pace-logo";
 
 interface NavItem {
@@ -59,6 +60,7 @@ interface NavGroup {
 interface CurrentUser {
   name: string;
   role: string;
+  totpEnabled?: boolean;
 }
 
 const navigation: readonly NavGroup[] = [
@@ -157,7 +159,13 @@ async function signOut() {
   else window.alert("Không thể đăng xuất. Vui lòng thử lại.");
 }
 
-function UserMenu({ user }: { user: CurrentUser }) {
+function UserMenu({
+  user,
+  onOpenSecurity,
+}: {
+  user: CurrentUser;
+  onOpenSecurity: () => void;
+}) {
   return (
     <div className="flex items-center gap-2.5">
       <div className="flex items-center gap-2.5 rounded-lg border border-border bg-card/60 py-1 pl-1.5 pr-3">
@@ -176,6 +184,21 @@ function UserMenu({ user }: { user: CurrentUser }) {
           </span>
         </span>
       </div>
+      <button
+        aria-label="Bảo mật 2FA"
+        className="relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg border border-border bg-card/60 text-muted-foreground transition-colors hover:border-[#2885f1]/50 hover:bg-secondary hover:text-foreground"
+        onClick={onOpenSecurity}
+        title={user.totpEnabled ? "Bảo mật 2FA (đang bật)" : "Bảo mật 2FA (chưa bật)"}
+        type="button"
+      >
+        <ShieldCheck size={16} />
+        {user.totpEnabled && (
+          <span
+            aria-hidden="true"
+            className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-emerald-400"
+          />
+        )}
+      </button>
       <button
         aria-label="Đăng xuất"
         className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg border border-border bg-card/60 text-muted-foreground transition-colors hover:border-[#2885f1]/50 hover:bg-secondary hover:text-foreground"
@@ -226,7 +249,12 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [openDesktopMenu, setOpenDesktopMenu] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openMobileGroup, setOpenMobileGroup] = useState<string | null>(null);
+  const [securityOpen, setSecurityOpen] = useState(false);
+  const [totpOverride, setTotpOverride] = useState<boolean | null>(null);
   const desktopNavigationRef = useRef<HTMLElement>(null);
+  const displayUser = user
+    ? { ...user, totpEnabled: totpOverride ?? user.totpEnabled }
+    : null;
 
   useEffect(() => {
     function closeDesktopMenu(event: PointerEvent) {
@@ -313,9 +341,12 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             })}
           </nav>
 
-          {user && (
+          {displayUser && (
             <div className="hidden xl:block">
-              <UserMenu user={user} />
+              <UserMenu
+                onOpenSecurity={() => setSecurityOpen(true)}
+                user={displayUser}
+              />
             </div>
           )}
 
@@ -441,8 +472,14 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               </div>
             </nav>
             <div className="border-t border-border p-4 text-xs text-muted-foreground">
-              {user ? (
-                <UserMenu user={user} />
+              {displayUser ? (
+                <UserMenu
+                  onOpenSecurity={() => {
+                    setMobileOpen(false);
+                    setSecurityOpen(true);
+                  }}
+                  user={displayUser}
+                />
               ) : (
                 <>
                   <strong className="block text-foreground">PACE IT Central</strong>
@@ -457,6 +494,13 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
       <main className="mx-auto w-full max-w-[92rem] px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
         {children}
       </main>
+
+      {securityOpen && (
+        <TotpSecurityModal
+          onClose={() => setSecurityOpen(false)}
+          onStatusChange={(enabled) => setTotpOverride(enabled)}
+        />
+      )}
     </div>
   );
 }

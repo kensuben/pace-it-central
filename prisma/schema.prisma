@@ -1339,6 +1339,9 @@ model User {
   role             UserRole            @default(VIEWER)
   isActive         Boolean             @default(true)
   lastLoginAt      DateTime?
+  totpSecretEnc    String?
+  totpEnabled      Boolean             @default(false)
+  totpEnabledAt    DateTime?
   createdAt        DateTime            @default(now())
   updatedAt        DateTime            @updatedAt
   sessions         UserSession[]

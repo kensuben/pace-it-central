@@ -22,6 +22,7 @@ export interface SessionUser {
   email: string;
   name: string;
   role: UserRole;
+  totpEnabled?: boolean;
 }
 
 export interface SessionMeta {
@@ -62,8 +63,8 @@ export async function getSessionUser(request?: Request): Promise<SessionUser | n
   if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
     return null;
   }
-  const { id, username, email, name, role } = session.user;
-  return { id, username, email, name, role };
+  const { id, username, email, name, role, totpEnabled } = session.user;
+  return { id, username, email, name, role, totpEnabled };
 }
 
 export async function revokeSession(request: Request): Promise<void> {

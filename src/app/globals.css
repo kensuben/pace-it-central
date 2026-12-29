@@ -301,3 +301,49 @@ table tbody tr:hover {
     animation-iteration-count: 1 !important;
   }
 }
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0c2340 !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-card {
+    break-inside: avoid;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #0c2340 !important;
+    box-shadow: none !important;
+  }
+
+  .print-card * {
+    color: #0c2340 !important;
+  }
+
+  .print-card .text-muted-foreground {
+    color: #475569 !important;
+  }
+}

@@ -20,6 +20,8 @@ interface AdminUser {
   role: (typeof ROLES)[number];
   isActive: boolean;
   lastLoginAt: string | null;
+  totpEnabled?: boolean;
+  totpEnabledAt?: string | null;
 }
 
 type Editing = { type: "create" } | { type: "edit" | "password"; user: AdminUser } | null;
@@ -53,7 +55,7 @@ export function UsersManager() {
         : !users.data ? <Skeleton />
         : users.data.length === 0 ? <EmptyState title="No users yet" />
         : (
-          <DataTable headers={["User", "Email", "Role", "Active", "Last sign-in", ""]}>
+          <DataTable headers={["User", "Email", "Role", "2FA", "Active", "Last sign-in", ""]}>
             {users.data.map((user) => {
               const self = user.id === me?.id;
               const url = `/api/admin/users/${user.id}`;
@@ -62,6 +64,7 @@ export function UsersManager() {
                   <td><strong>{user.name}</strong>{self && <span className="ml-2"><Badge>You</Badge></span>}<span className="block text-xs text-muted-foreground">{user.username}</span></td>
                   <td>{user.email}</td>
                   <td><Badge tone={ROLE_TONES[user.role]}>{user.role.replace("_", " ")}</Badge></td>
+                  <td>{user.totpEnabled ? <Badge tone="green">Enabled</Badge> : <Badge>Off</Badge>}</td>
                   <td>
                     <label className="flex items-center gap-2">
                       <input aria-label={`${user.username} is active`} checked={user.isActive} disabled={self || !me} onChange={(event) => void change(url, "PATCH", { isActive: event.target.checked })} type="checkbox" />
@@ -73,6 +76,9 @@ export function UsersManager() {
                     <div className="flex justify-end gap-2">
                       <Button onClick={() => setEditing({ type: "edit", user })} size="sm" type="button" variant="outline">Edit</Button>
                       <Button onClick={() => setEditing({ type: "password", user })} size="sm" type="button" variant="outline">Reset password</Button>
+                      {user.totpEnabled && (
+                        <Button onClick={() => { if (window.confirm(`Reset 2FA for ${user.username}? They will be signed out and must enroll again.`)) void change(url, "PATCH", { resetTotp: true }); }} size="sm" type="button" variant="outline">Reset 2FA</Button>
+                      )}
                       <Button disabled={self || !me} onClick={() => { if (window.confirm(`Delete ${user.username}? This cannot be undone.`)) void change(url, "DELETE"); }} size="sm" type="button" variant="ghost">Delete</Button>
                     </div>
                   </td>
