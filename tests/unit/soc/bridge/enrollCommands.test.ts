@@ -114,6 +114,8 @@ describe("enroll commands", () => {
     const diskScript = readFileSync(filePath, "utf8").replace(/\r\n/g, "\n");
     expect(METRICS_COLLECTOR_SCRIPT).toBe(diskScript);
     expect(diskScript).toContain("--proto '=https' --proto-redir '=https' --tlsv1.2");
+    expect(diskScript).toContain("PACE_METRICS_DISK_PATHS");
+    expect(diskScript).toContain("/var/lib/docker");
     expect(diskScript).not.toMatch(/(^|\s)-k(\s|$)/);
     expect(diskScript).not.toContain("--insecure");
   });
@@ -153,9 +155,11 @@ describe("enroll commands", () => {
     expect(direct).toContain("RestrictSUIDSGID=yes");
     expect(direct).toContain("LockPersonality=yes");
     expect(direct).toContain("CapabilityBoundingSet=");
-    expect(direct).toContain("RestrictAddressFamilies=AF_INET AF_INET6");
+    expect(direct).toContain("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX");
     expect(direct).toContain("ReadOnlyPaths=/var/ossec/etc/client.keys /etc/pace-metrics.env");
     expect(direct).toContain("su -s /bin/bash wazuh -c 'PACE_METRICS_STRICT=1 /var/ossec/wodles/metrics-collector.sh'");
+    expect(direct).toContain("systemctl start pace-metrics.service");
+    expect(direct).toContain("journalctl -u pace-metrics.service -n 20 --no-pager");
 
     const interactive = linuxMetricsCollectorCommand({
       ingestUrl: "https://itcentral.pace.edu.vn/api/soc/metrics/ingest",

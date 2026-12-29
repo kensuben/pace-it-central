@@ -123,12 +123,23 @@ const PACE_CONFIG_TEMPLATES: { id: string; label: string; snippet: string }[] = 
   {
     id: "fim",
     label: "Linux FIM /etc",
-    snippet: `  <!-- Real-time integrity monitoring for critical files -->
+    snippet: `  <!-- Real-time integrity monitoring for critical files (Docker overlay excluded) -->
   <syscheck>
     <disabled>no</disabled>
     <frequency>21600</frequency>
     <directories realtime="yes" check_all="yes">/etc/ssh,/etc/sudoers.d</directories>
     <directories check_all="yes">/etc/passwd,/etc/shadow,/etc/group</directories>
+    <ignore type="sregex">^/var/lib/docker</ignore>
+    <ignore type="sregex">^/var/lib/containerd</ignore>
+  </syscheck>`,
+  },
+  {
+    id: "docker-fim-ignore",
+    label: "Docker FIM Exclusions",
+    snippet: `  <!-- Exclude Docker/containerd runtime layers from FIM to avoid Disk I/O and CPU spikes -->
+  <syscheck>
+    <ignore type="sregex">^/var/lib/docker</ignore>
+    <ignore type="sregex">^/var/lib/containerd</ignore>
   </syscheck>`,
   },
   {

@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
-# Prints one marked JSON line (SOC_METRICS {...}) of CPU, memory and root-disk usage for the Wazuh command wodle.
+# Prints one marked JSON line (SOC_METRICS {...}) of CPU, memory and disk usage (max % across / and /var/lib/docker or PACE_METRICS_DISK_PATHS).
 # If any value cannot be measured it prints nothing and exits non-zero: no made-up numbers.
 set -euo pipefail
 export LC_ALL=C
 
 PROC_ROOT="${PROC_ROOT:-/proc}"
+ENV_FILE="${PACE_METRICS_ENV:-/etc/pace-metrics.env}"
+
+read_env_key() {
+  local key="$1" line value
+  [ -r "$ENV_FILE" ] || return 0
+  line="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 || true)"
+  value="${line#*=}"
+  value="${value%$'\r'}"
+  if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+    value="${value:1:${#value}-2}"
+  elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
+}
 
 # Prints "<total> <idle>" jiffies. Guest time is already included in user/nice.
 cpu_sample() {
@@ -20,8 +35,27 @@ cpu=$(awk -v t="$((total2 - total1))" -v i="$((idle2 - idle1))" \
 memory=$(awk '/^MemTotal:/ { total = $2 } /^MemAvailable:/ { available = $2; seen = 1 }
   END { if (total <= 0 || !seen) exit 1; printf "%.1f", 100 * (total - available) / total }' "$PROC_ROOT/meminfo")
 
-# Count from the right: filesystem names may contain spaces.
-storage=$(df -P / | awk 'NR == 2 { v = $(NF - 1); sub(/%$/, "", v); print v }')
+# Measure max % used across configured mount paths (defaults to / and /var/lib/docker if present).
+DISK_PATHS_RAW="${PACE_METRICS_DISK_PATHS:-$(read_env_key PACE_METRICS_DISK_PATHS)}"
+disk_paths=()
+if [ -n "$DISK_PATHS_RAW" ]; then
+  IFS=', ' read -r -a disk_paths <<<"$DISK_PATHS_RAW"
+else
+  disk_paths=(/)
+  [ -d /var/lib/docker ] && disk_paths+=(/var/lib/docker)
+fi
+
+storage=""
+for mount_path in "${disk_paths[@]}"; do
+  [ -n "$mount_path" ] && [ -e "$mount_path" ] || continue
+  # Count from the right: filesystem names may contain spaces.
+  pct=$(df -P "$mount_path" 2>/dev/null | awk 'NR == 2 { v = $(NF - 1); sub(/%$/, "", v); print v }' || true)
+  if [[ $pct =~ ^([0-9]{1,2}(\.[0-9]+)?|100(\.0+)?)$ ]]; then
+    if [ -z "$storage" ] || awk -v a="$pct" -v b="$storage" 'BEGIN { exit !(a + 0 > b + 0) }'; then
+      storage="$pct"
+    fi
+  fi
+done
 
 for value in "$cpu" "$memory" "$storage"; do
   if ! [[ $value =~ ^([0-9]{1,2}(\.[0-9]+)?|100(\.0+)?)$ ]]; then
@@ -40,21 +74,6 @@ printf 'SOC_METRICS {"soc_metrics":{"hostname":"%s","cpu":%s,"memory":%s,"storag
 
 # Optional direct HTTPS push to PACE IT Central (/api/soc/metrics/ingest)
 # Works cleanly on both Wazuh 5.0 and 4.x without custom Engine decoders.
-ENV_FILE="${PACE_METRICS_ENV:-/etc/pace-metrics.env}"
-read_env_key() {
-  local key="$1" line value
-  [ -r "$ENV_FILE" ] || return 0
-  line="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 || true)"
-  value="${line#*=}"
-  value="${value%$'\r'}"
-  if [[ "$value" == \"*\" && "$value" == *\" ]]; then
-    value="${value:1:${#value}-2}"
-  elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
-    value="${value:1:${#value}-2}"
-  fi
-  printf '%s' "$value"
-}
-
 PACE_METRICS_URL="${PACE_METRICS_URL:-$(read_env_key PACE_METRICS_URL)}"
 PACE_METRICS_TOKEN="${PACE_METRICS_TOKEN:-$(read_env_key PACE_METRICS_TOKEN)}"
 CLIENT_KEYS="${WAZUH_CLIENT_KEYS:-/var/ossec/etc/client.keys}"
