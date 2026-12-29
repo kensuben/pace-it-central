@@ -145,11 +145,18 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
   );
 }
 
-export function Loading({ label = "Loading…" }: { label?: string }) {
+export function Loading({ label = "Loading…", rows = 5 }: { label?: string; rows?: number }) {
   return (
-    <p className="py-8 text-center text-sm text-muted-foreground" role="status">
-      {label}
-    </p>
+    <div aria-busy="true" aria-label={label} className="space-y-2.5 py-2" role="status">
+      <div className="h-8 w-full animate-pulse rounded-lg bg-muted/80" />
+      {Array.from({ length: rows }, (_, idx) => (
+        <div
+          className="h-11 w-full animate-pulse rounded-lg bg-muted/50"
+          key={idx}
+          style={{ opacity: Math.max(0.35, 1 - idx * 0.12) }}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -188,20 +195,115 @@ export function StatTile({
   label,
   value,
   hint,
+  icon,
+  tone = "blue",
+  href,
 }: {
   label: string;
   value: React.ReactNode;
   hint?: string;
+  icon?: React.ReactNode;
+  tone?: "blue" | "cyan" | "emerald" | "amber" | "rose";
+  href?: string;
 }) {
+  const barTone =
+    tone === "rose"
+      ? "from-rose-400 via-rose-400/40 to-transparent"
+      : tone === "amber"
+        ? "from-[#fecd42] via-[#f99a18]/40 to-transparent"
+        : tone === "emerald"
+          ? "from-emerald-400 via-emerald-400/40 to-transparent"
+          : tone === "cyan"
+            ? "from-[#59cbe8] via-[#2885f1]/40 to-transparent"
+            : "from-[#2885f1] via-[#59cbe8]/45 to-transparent";
+  const body = (
+    <div className="relative h-full overflow-hidden rounded-xl border border-border bg-card/95 p-4 shadow-[0_4px_18px_rgba(0,0,0,0.16)] transition-colors duration-150 hover:border-[#2885f1]/45">
+      <span aria-hidden="true" className={cn("absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r", barTone)} />
+      <div className="relative flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            {label}
+          </p>
+          <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{value}</p>
+          {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+        </div>
+        {icon && (
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-secondary/70 text-[#59cbe8]">
+            {icon}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+  if (href) {
+    return (
+      <a className="block h-full" href={href}>
+        {body}
+      </a>
+    );
+  }
+  return body;
+}
+
+export function SlideOverDrawer({
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previous?.focus();
+    };
+  }, []);
   return (
-    <div className="relative overflow-hidden rounded-xl border border-border bg-gradient-to-b from-[#132033]/95 to-[#0f1928]/95 p-5 shadow-[0_4px_20px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors duration-150 hover:border-[#2885f1]/45">
-      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#2885f1] via-[#59cbe8]/45 to-transparent" />
-      <span aria-hidden="true" className="pointer-events-none absolute -right-8 -top-8 size-24 rounded-full bg-[#2885f1]/10 blur-2xl opacity-70" />
-      <p className="relative text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-        {label}
-      </p>
-      <p className="relative mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground">{value}</p>
-      {hint && <p className="relative mt-1 text-xs text-muted-foreground">{hint}</p>}
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]"
+      onMouseDown={onClose}
+    >
+      <div
+        aria-label={title}
+        aria-modal="true"
+        className="flex h-full w-full max-w-2xl flex-col border-l border-border bg-popover shadow-[-24px_0_60px_rgba(0,0,0,0.45)] outline-none"
+        onMouseDown={(event) => event.stopPropagation()}
+        ref={ref}
+        role="dialog"
+        tabIndex={-1}
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 className="truncate font-display text-lg font-semibold text-foreground">{title}</h2>
+            {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
+          </div>
+          <Button
+            aria-label="Close"
+            onClick={onClose}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            <X size={18} />
+          </Button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+      </div>
     </div>
   );
 }
@@ -311,20 +413,27 @@ export function Pagination({
 
 export function DataTable({
   headers,
+  density = "comfortable",
   children,
 }: {
-  headers: string[];
+  headers: React.ReactNode[];
+  density?: "comfortable" | "compact";
   children: React.ReactNode;
 }) {
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[40rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-2.5 [&_td]:align-top [&_tbody_tr]:border-t [&_tbody_tr]:border-white/[0.06]">
-        <thead>
-          <tr>
-            {headers.map((header) => (
+    <div className="max-h-[70vh] overflow-auto rounded-lg border border-border/60">
+      <table
+        className={cn(
+          "w-full min-w-[40rem] text-left text-sm [&_td]:px-3.5 [&_td]:py-2.5 [&_td]:align-top [&_tbody_tr]:border-t [&_tbody_tr]:border-border/50",
+          density === "compact" && "density-compact",
+        )}
+      >
+        <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-xs">
+          <tr className="border-b border-border/70">
+            {headers.map((header, idx) => (
               <th
-                className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground"
-                key={header}
+                className="px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground"
+                key={typeof header === "string" ? header : idx}
                 scope="col"
               >
                 {header}

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Barlow, JetBrains_Mono, Noto_Sans } from "next/font/google";
 
+import { ToastProvider } from "@/components/layout/toast-provider";
+
 import "./globals.css";
 
 const barlow = Barlow({
@@ -36,7 +38,9 @@ export default function RootLayout({
       className={`${barlow.variable} ${notoSans.variable} ${jetbrainsMono.variable} dark`}
       lang="vi"
     >
-      <body className="antialiased">{children}</body>
+      <body className="antialiased">
+        <ToastProvider>{children}</ToastProvider>
+      </body>
     </html>
   );
 }
