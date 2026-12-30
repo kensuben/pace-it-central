@@ -322,3 +322,54 @@ export async function createEnrollmentToken(payload: {
 export async function deleteEnrollmentToken(tokenId: string): Promise<void> {
   await wazuhFetch(`/agents/enrollment-tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE" });
 }
+
+export interface ManagerHealthStatus {
+  available: boolean;
+  version?: string;
+  message?: string;
+}
+
+/**
+ * Probes Wazuh Manager API with multi-endpoint compatibility:
+ * 1) `GET /` (supported on both Wazuh 5.0.0 and 4.x)
+ * 2) `GET /manager/info` (Wazuh 4.x fallback if `/` is restricted/missing)
+ * 3) `GET /agents?limit=1` (final fallback when `/manager/info` returns 404 on Wazuh 5.0)
+ */
+export async function checkManagerHealth(): Promise<ManagerHealthStatus> {
+  try {
+    const root = await wazuhFetch<{ data?: { api_version?: string; title?: string } }>("/");
+    const rawVer = root.data?.api_version?.trim();
+    const version = rawVer ? `v${rawVer.replace(/^v/i, "")}` : "connected";
+    return { available: true, version };
+  } catch (rootError) {
+    if (!(rootError instanceof WazuhError) || rootError.code !== "HTTP_ERROR") {
+      return {
+        available: false,
+        message: rootError instanceof Error ? rootError.message : "Wazuh Manager unreachable.",
+      };
+    }
+  }
+
+  try {
+    const info = await wazuhFetch<WazuhList<{ version?: string }>>("/manager/info");
+    const rawVer = info.data?.affected_items?.[0]?.version?.trim();
+    return { available: true, version: rawVer || "connected" };
+  } catch (infoError) {
+    if (!(infoError instanceof WazuhError) || infoError.code !== "HTTP_ERROR") {
+      return {
+        available: false,
+        message: infoError instanceof Error ? infoError.message : "Wazuh Manager unreachable.",
+      };
+    }
+  }
+
+  try {
+    await wazuhFetch<WazuhList<WazuhAgent>>("/agents?limit=1");
+    return { available: true, version: "connected" };
+  } catch (error) {
+    return {
+      available: false,
+      message: error instanceof Error ? error.message : "Wazuh Manager unreachable.",
+    };
+  }
+}

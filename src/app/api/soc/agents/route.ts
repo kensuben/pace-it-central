@@ -56,15 +56,20 @@ export function GET(request: Request) {
     };
 
     return upstream(empty, async () => {
-      const [agents, groups, infoResult, indexer, settings] = await Promise.all([
+      const [agents, groups, infoResult, rootResult, indexer, settings] = await Promise.all([
         listAgents(agentId ? `agents_list=${agentId}` : "limit=500"),
         listGroups("limit=100").catch(() => []),
         wazuhFetch<{ data?: { affected_items?: Record<string, unknown>[] } }>("/manager/info").catch(() => null),
+        wazuhFetch<{ data?: { api_version?: string; hostname?: string } }>("/").catch(() => null),
         checkIndexerHealth().catch(() => ({ available: false, message: "Indexer check failed." })),
         getWazuhManagerSettings().catch(() => null),
       ]);
 
       const info = infoResult?.data?.affected_items?.[0] ?? {};
+      const rootVersion =
+        typeof rootResult?.data?.api_version === "string"
+          ? `v${rootResult.data.api_version.replace(/^v/i, "")}`
+          : null;
       const managerHost =
         getWazuhManagerHost() ?? (settings?.url ? new URL(settings.url).hostname : null);
 
@@ -72,8 +77,8 @@ export function GET(request: Request) {
         agents,
         groups,
         manager: {
-          version: typeof info.version === "string" ? info.version : null,
-          hostname: typeof info.name === "string" ? info.name : null,
+          version: typeof info.version === "string" ? info.version : rootVersion,
+          hostname: typeof info.name === "string" ? info.name : (rootResult?.data?.hostname ?? null),
           type: typeof info.type === "string" ? info.type : null,
           status: typeof info.status === "string" ? info.status : "active",
           managerHost,

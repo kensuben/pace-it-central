@@ -4,7 +4,7 @@ import { getPrismaClient } from "@/server/db/client";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
 import { computeSocOperationalKpis } from "@/server/soc/caseService";
 import { checkIndexerHealth } from "@/server/soc/indexerClient";
-import { wazuhFetch } from "@/server/soc/wazuhClient";
+import { checkManagerHealth } from "@/server/soc/wazuhClient";
 
 export async function GET(request: Request) {
   try {
@@ -13,15 +13,7 @@ export async function GET(request: Request) {
 
     const [managerRes, indexer, sources, waitingQueue, latestMetric, llmConfig, kpis] =
       await Promise.all([
-        wazuhFetch<{ data?: { affected_items?: Array<{ version?: string }> } }>("/manager/info")
-          .then((r) => ({
-            available: true,
-            version: r.data?.affected_items?.[0]?.version ?? "connected",
-          }))
-          .catch((error: unknown) => ({
-            available: false,
-            message: error instanceof Error ? error.message : "Wazuh Manager unreachable",
-          })),
+        checkManagerHealth(),
         checkIndexerHealth(),
         prisma.alertSource.findMany({
           where: { isEnabled: true },

@@ -6,7 +6,7 @@ import { requireAuth, requireRole } from "@/server/auth";
 import { apiSuccess } from "@/server/http/apiResponse";
 import { checkIndexerHealth } from "@/server/soc/indexerClient";
 import { fetchNodeMetrics } from "@/server/soc/metricsService";
-import { getWazuhManagerSettings, resetWazuhClient, WazuhError, wazuhFetch } from "@/server/soc/wazuhClient";
+import { checkManagerHealth, getWazuhManagerSettings, resetWazuhClient } from "@/server/soc/wazuhClient";
 
 import { handle, parseBody, parseQuery } from "../_shared";
 
@@ -15,12 +15,7 @@ const schema = z.object({
 });
 
 async function checkManager() {
-  try {
-    await wazuhFetch("/manager/info");
-    return { available: true };
-  } catch (error) {
-    return { available: false, message: error instanceof WazuhError ? error.message : "Manager check failed." };
-  }
+  return checkManagerHealth();
 }
 
 async function managerHost(): Promise<string | null> {

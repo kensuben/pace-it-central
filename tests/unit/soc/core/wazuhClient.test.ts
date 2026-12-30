@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetWazuhClient, wazuhFetch } from "@/server/soc/wazuhClient";
+import { checkManagerHealth, resetWazuhClient, wazuhFetch } from "@/server/soc/wazuhClient";
 
 vi.mock("@/server/db/client", () => ({
   getPrismaClient: () => ({ integrationConfig: { findUnique: async () => null } }),
@@ -70,5 +70,37 @@ describe("wazuhClient", () => {
     await expect(wazuhFetch("/a")).rejects.toThrow(/^Wazuh Manager is unreachable\.$/);
     vi.stubEnv("WAZUH_API_PASSWORD", "");
     await expect(wazuhFetch("/a")).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+  });
+
+  it("checks manager health using GET / first (Wazuh 5.0 compatible)", async () => {
+    serve(json({ data: { api_version: "5.0.0", title: "Wazuh API REST" } }));
+    await expect(checkManagerHealth()).resolves.toEqual({ available: true, version: "v5.0.0" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("https://wazuh.example.test:55000/");
+  });
+
+  it("falls back to /manager/info and then /agents?limit=1 when earlier endpoints return HTTP error", async () => {
+    serve(json({}, 404), json({ data: { affected_items: [{ version: "v4.12.0" }] } }));
+    await expect(checkManagerHealth()).resolves.toEqual({ available: true, version: "v4.12.0" });
+
+    resetWazuhClient();
+    serve(json({}, 404), json({}, 404), json({ data: { affected_items: [{ id: "001" }] } }));
+    await expect(checkManagerHealth()).resolves.toEqual({ available: true, version: "connected" });
+  });
+
+  it("returns real failure message immediately on auth/network/config error", async () => {
+    vi.stubEnv("WAZUH_API_PASSWORD", "");
+    await expect(checkManagerHealth()).resolves.toMatchObject({
+      available: false,
+      message: "Wazuh Manager API is not configured.",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.stubEnv("WAZUH_API_PASSWORD", "secret-value");
+    fetchMock.mockResolvedValueOnce(json({}, 401));
+    await expect(checkManagerHealth()).resolves.toMatchObject({
+      available: false,
+      message: expect.stringContaining("authentication failed"),
+    });
   });
 });

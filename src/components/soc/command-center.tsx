@@ -32,11 +32,13 @@ function HealthPill({
   ok,
   label,
   detail,
+  tooltip,
   icon: Icon,
 }: {
   ok: boolean;
   label: string;
   detail: string;
+  tooltip?: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
 }) {
   return (
@@ -46,6 +48,7 @@ function HealthPill({
           ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
           : "border-rose-500/35 bg-rose-500/10 text-rose-200"
       }`}
+      title={tooltip}
     >
       <Icon className="shrink-0 opacity-85" size={14} />
       <span className="font-semibold">{label}</span>
@@ -81,16 +84,18 @@ export function CommandCenter() {
       {health && (
         <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <HealthPill
-            detail={health.wazuhManager.available ? health.wazuhManager.version ?? "OK" : "Down"}
+            detail={health.wazuhManager.available ? health.wazuhManager.version ?? "OK" : (health.wazuhManager.message ?? "Down")}
             icon={Cpu}
             label="Manager"
             ok={health.wazuhManager.available}
+            tooltip={health.wazuhManager.message}
           />
           <HealthPill
-            detail={health.wazuhIndexer.available ? health.wazuhIndexer.status ?? "OK" : "Down"}
+            detail={health.wazuhIndexer.available ? health.wazuhIndexer.status ?? "OK" : (health.wazuhIndexer.message ?? "Down")}
             icon={Database}
             label="Indexer"
             ok={health.wazuhIndexer.available}
+            tooltip={health.wazuhIndexer.message}
           />
           <HealthPill
             detail={`Queue ${health.triageWorker.waitingQueue}`}
