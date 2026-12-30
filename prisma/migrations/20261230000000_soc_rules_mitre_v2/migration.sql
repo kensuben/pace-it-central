@@ -1,0 +1,23 @@
+-- AlterTable
+ALTER TABLE "SocRule" ADD COLUMN "nativeRuleUuids" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "SocRule" ADD COLUMN "ruleKind" TEXT NOT NULL DEFAULT 'DETECTION';
+ALTER TABLE "SocRule" ADD COLUMN "revision" INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE "SocRule" ADD COLUMN "sourceInstance" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "space" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "detectorId" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "owner" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "targetPlatforms" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "SocRule" ADD COLUMN "validationStatus" TEXT NOT NULL DEFAULT 'MAPPED';
+ALTER TABLE "SocRule" ADD COLUMN "gapReason" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "lastMatchedAt" TIMESTAMP(3);
+ALTER TABLE "SocRule" ADD COLUMN "lastTestedAt" TIMESTAMP(3);
+ALTER TABLE "SocRule" ADD COLUMN "suppressedCount" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "SocRule" ADD COLUMN "falsePositiveCount" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "SocRule" ADD COLUMN "verifiedCount" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "SocRule" ADD COLUMN "expiresAt" TIMESTAMP(3);
+ALTER TABLE "SocRule" ADD COLUMN "changeRef" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "approvedBy" TEXT;
+ALTER TABLE "SocRule" ADD COLUMN "archivedAt" TIMESTAMP(3);
+
+-- CreateIndex
+CREATE INDEX "SocRule_ruleKind_enabled_archivedAt_idx" ON "SocRule"("ruleKind", "enabled", "archivedAt");

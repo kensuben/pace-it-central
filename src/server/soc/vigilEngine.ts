@@ -24,6 +24,7 @@ import {
   type RiskAssessmentV2,
   type SourceRuleLevel,
 } from "./riskPolicyEngine";
+import { evaluateExclusionForAlert } from "./rulePolicy";
 import {
   buildVulnExactDedupKey,
   buildVulnRemediationCaseTitle,
@@ -630,13 +631,26 @@ async function investigate(alertId: string): Promise<TriageResult> {
   const alert = await prisma.socAlertEvent.findUniqueOrThrow({ where: { id: alertId } });
 
   const rules = await prisma.socRule.findMany({ where: { enabled: true, isExclusion: true } });
-  const exclusion = rules.find((rule) => matchesExclusion(alert, rule));
-  if (exclusion) {
+  const exclusionEval = evaluateExclusionForAlert(alert, rules);
+  let bypassedExclusionNote: string | null = null;
+  if (exclusionEval.action === "EXCLUDED") {
+    const matched = exclusionEval.rule;
     await prisma.socAlertEvent.update({
       where: { id: alert.id },
-      data: { outcome: "EXCLUDED", aiSummary: `Excluded by rule ${exclusion.code}.`, triagedAt: new Date() },
+      data: { outcome: "EXCLUDED", aiSummary: `Excluded by rule ${matched.code}.`, triagedAt: new Date() },
     });
+    if (typeof prisma.socRule?.update === "function") {
+      await prisma.socRule
+        .update({
+          where: { id: matched.id },
+          data: { suppressedCount: { increment: 1 }, lastMatchedAt: new Date() },
+        })
+        .catch(() => undefined);
+    }
     return { alertId, outcome: "EXCLUDED", caseId: null, usedLlm: false };
+  }
+  if (exclusionEval.action === "BYPASSED_P1") {
+    bypassedExclusionNote = exclusionEval.reason;
   }
 
   const severity: AlertSeverity = severityFromLevel(alert.ruleLevel);
@@ -944,9 +958,11 @@ async function investigate(alertId: string): Promise<TriageResult> {
             },
             {
               step: "validate",
-              detail: validatedDecision
-                ? `AI claims checked (${rejectedClaimCount} unsupported removed).`
-                : "Deterministic only (no LLM configured).",
+              detail: bypassedExclusionNote
+                ? `${bypassedExclusionNote} ${validatedDecision ? `AI claims checked (${rejectedClaimCount} unsupported removed).` : "Deterministic only."}`
+                : validatedDecision
+                  ? `AI claims checked (${rejectedClaimCount} unsupported removed).`
+                  : "Deterministic only (no LLM configured).",
             },
             { step: "decide", detail: `Outcome: ${outcome}${assessment ? ` / ${assessment.decision}` : ""}.` },
           ],

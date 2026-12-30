@@ -1563,22 +1563,43 @@ model SocApprovalAction {
 }
 
 model SocRule {
-  id               String   @id @default(cuid())
-  code             String   @unique
-  name             String
-  category         String
-  severity         String
-  description      String
-  mitreTactic      String?
-  mitreTechnique   String?
-  mitreTechniqueId String?
-  wazuhRuleIds     String[]
-  conditions       String
-  action           String
-  isExclusion      Boolean  @default(false)
-  enabled          Boolean  @default(true)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id                 String    @id @default(cuid())
+  code               String    @unique
+  name               String
+  category           String
+  severity           String
+  description        String
+  mitreTactic        String?
+  mitreTechnique     String?
+  mitreTechniqueId   String?
+  wazuhRuleIds       String[]
+  nativeRuleUuids    String[]  @default([])
+  ruleKind           String    @default("DETECTION")
+  revision           Int       @default(1)
+  sourceInstance     String?
+  space              String?
+  detectorId         String?
+  owner              String?
+  targetPlatforms    String[]  @default([])
+  validationStatus   String    @default("MAPPED")
+  gapReason          String?
+  lastMatchedAt      DateTime?
+  lastTestedAt       DateTime?
+  suppressedCount    Int       @default(0)
+  falsePositiveCount Int       @default(0)
+  verifiedCount      Int       @default(0)
+  expiresAt          DateTime?
+  changeRef          String?
+  approvedBy         String?
+  archivedAt         DateTime?
+  conditions         String
+  action             String
+  isExclusion        Boolean   @default(false)
+  enabled            Boolean   @default(true)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([ruleKind, enabled, archivedAt])
 }
 
 model DeviceSocLink {
