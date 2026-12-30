@@ -17,7 +17,7 @@ interface SocHealth {
   wazuhIndexer: { available: boolean; status?: string; message?: string };
   triageWorker: { waitingQueue: number; lastPolledAt: string | null };
   metricsIngest: { lastSampleAt: string | null };
-  llm: { configured: boolean; provider: string | null; model: string | null };
+  llm: { configured: boolean; provider: string | null; model: string | null; autoTriage?: boolean };
   kpis: {
     mttaMinutes: number | null;
     mttrMinutes: number | null;
@@ -110,10 +110,19 @@ export function CommandCenter() {
             ok={Boolean(health.metricsIngest.lastSampleAt)}
           />
           <HealthPill
-            detail={health.llm.configured ? `${health.llm.provider}` : "Rules only"}
+            detail={
+              health.llm.configured
+                ? `${health.llm.provider} · ${health.llm.autoTriage === false ? "on-demand" : "auto"}`
+                : "Rules only"
+            }
             icon={Sparkles}
             label="LLM"
             ok={health.llm.configured}
+            tooltip={
+              health.llm.configured
+                ? `Model: ${health.llm.model ?? "default"}${health.llm.autoTriage === false ? " (SOC_AUTO_TRIAGE_LLM=false: manual analysis only)" : ""}`
+                : "No LLM configured; using deterministic rules only"
+            }
           />
         </div>
       )}

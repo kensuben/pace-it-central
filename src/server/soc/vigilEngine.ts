@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { Prisma, SocAlertEvent, SocAlertOutcome, SocCase, SocRule } from "../../generated/prisma/client";
-import { generateJsonWithLlm, getLlmConfig, wrapUntrusted } from "../ai/llmProvider";
+import { generateJsonWithLlm, getLlmConfig, isAutoTriageLlmEnabled, wrapUntrusted } from "../ai/llmProvider";
 import {
   triageDecisionSchema,
   type ActionType,
@@ -759,7 +759,7 @@ async function investigate(alertId: string): Promise<TriageResult> {
   let decision: TriageDecision | null = null;
   let llmError: string | null = null;
   // A slow local model would hold up polling and P1 alerts, so automatic use can be switched off on its own.
-  const autoLlm = process.env.SOC_AUTO_TRIAGE_LLM?.trim().toLowerCase() !== "false";
+  const autoLlm = isAutoTriageLlmEnabled();
   if (autoLlm && alert.ruleLevel >= NOISE_LEVEL && !skippedLlmForRollup) {
     try {
       config = await getLlmConfig();

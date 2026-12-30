@@ -1,4 +1,4 @@
-import { getLlmConfig } from "@/server/ai/llmProvider";
+import { getLlmConfig, isAutoTriageLlmEnabled } from "@/server/ai/llmProvider";
 import { requireAuth } from "@/server/auth";
 import { getPrismaClient } from "@/server/db/client";
 import { apiError, apiSuccess } from "@/server/http/apiResponse";
@@ -45,8 +45,18 @@ export async function GET(request: Request) {
         lastSampleAt: latestMetric?.sampledAt ? latestMetric.sampledAt.toISOString() : null,
       },
       llm: llmConfig
-        ? { configured: true, provider: llmConfig.provider, model: llmConfig.model }
-        : { configured: false, provider: null, model: null },
+        ? {
+            configured: true,
+            provider: llmConfig.provider,
+            model: llmConfig.model,
+            autoTriage: isAutoTriageLlmEnabled(),
+          }
+        : {
+            configured: false,
+            provider: null,
+            model: null,
+            autoTriage: isAutoTriageLlmEnabled(),
+          },
       kpis,
     });
   } catch (error) {

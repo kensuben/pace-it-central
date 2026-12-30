@@ -221,21 +221,72 @@ function WazuhForm({ data, reload }: FormProps) {
 function LlmForm({ data, reload }: FormProps) {
   const section = data.llm;
   const form = useSection(section, ["enabled", "provider", "model", "baseUrl"], ["apiKey"]);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const note = !section.saved && data.environment.llm
     ? "An AI provider is currently supplied by environment variables. Saving here overrides it, even when disabled."
     : "Changing the provider or base URL discards the stored API key.";
+
+  async function testConnection() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = (
+        await apiRequest<{
+          ok: boolean;
+          provider: string;
+          model: string;
+          latencyMs: number;
+        }>("/api/soc/ai/test", { method: "POST" })
+      ).data;
+      if (result.ok) {
+        setTestResult({
+          ok: true,
+          text: `Connected: ${result.provider} / ${result.model} (${result.latencyMs} ms)`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          text: `Connected to ${result.provider} / ${result.model}, but health-check returned ok=false.`,
+        });
+      }
+    } catch (cause) {
+      setTestResult({
+        ok: false,
+        text: cause instanceof Error ? cause.message : "Could not reach the configured LLM provider.",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
+
   return (
     <SectionForm body={() => toBody(form.values)} form={form} name="llm" note={note} reload={reload} secrets={["apiKey"]} section={section} title="Multi-LLM AI triage">
       <div className="sm:col-span-2"><Check form={form} label="Enable AI triage" name="enabled" /></div>
-      <Field label="Provider"><Select {...form.text("provider")} options={[{ value: "ANTHROPIC", label: "Anthropic" }, { value: "GEMINI", label: "Google Gemini" }, { value: "OPENAI_COMPAT", label: "OpenAI-compatible / Ollama" }]} /></Field>
+      <Field label="Provider"><Select {...form.text("provider")} options={[{ value: "ANTHROPIC", label: "Anthropic" }, { value: "GEMINI", label: "Google Gemini" }, { value: "OPENAI_COMPAT", label: "OpenAI-compatible / AnythingLLM / Ollama" }]} /></Field>
       <Field label="Model (blank for the default)"><input {...form.text("model")} maxLength={128} /></Field>
-      <Field label="Base URL (OpenAI-compatible only)" wide><input {...form.text("baseUrl")} placeholder="http://host.docker.internal:11434/v1" type="url" /></Field>
+      <Field label="Base URL (OpenAI-compatible only)" wide><input {...form.text("baseUrl")} placeholder="http://<host>:3001/api/v1/openai" type="url" /></Field>
       {form.values.provider === "OPENAI_COMPAT" && (
-        <p className="text-sm text-muted-foreground sm:col-span-2">
-          For local Ollama use <code>http://localhost:11434/v1</code>, or <code>http://host.docker.internal:11434/v1</code> when the app runs in Docker. No API key is needed.
-        </p>
+        <div className="space-y-1 text-sm text-muted-foreground sm:col-span-2">
+          <p>
+            <strong>AnythingLLM v1.21+:</strong> Base URL <code>http://&lt;host&gt;:3001/api/v1/openai</code>, Model = workspace slug (e.g. <code>soc-triage</code>), API key = scoped key restricted to <code>OpenAI compatible</code> + <code>soc-triage</code> only.
+          </p>
+          <p>
+            <strong>Ollama:</strong> Base URL <code>http://host.docker.internal:11434/v1</code>, Model = e.g. <code>qwen2.5:14b</code> (no API key needed).
+          </p>
+        </div>
       )}
       <SecretField form={form} label="API key" name="apiKey" section={section} />
+      <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+        <Button disabled={testing} onClick={() => void testConnection()} size="sm" type="button" variant="outline">
+          {testing ? "Testing…" : "Test LLM connection"}
+        </Button>
+        {testResult && (
+          <span className={testResult.ok ? "text-xs text-emerald-300" : "text-xs text-rose-300"} role="status">
+            {testResult.text}
+          </span>
+        )}
+      </div>
     </SectionForm>
   );
 }

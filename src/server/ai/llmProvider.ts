@@ -1,5 +1,5 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { isSafeAdminServiceUrl } from "../../lib/security";
 import { decryptSecret } from "../crypto";
@@ -24,7 +24,7 @@ export class LlmError extends Error {
 const DEFAULT_MODELS: Record<LlmProviderType, string> = {
   ANTHROPIC: "claude-sonnet-4-5",
   GEMINI: "gemini-2.5-flash",
-  OPENAI_COMPAT: "llama3.1",
+  OPENAI_COMPAT: "qwen2.5:14b",
 };
 
 const DEFAULT_SYSTEM =
@@ -50,9 +50,23 @@ export function localTimeoutMs(): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.min(300_000, Math.max(10_000, parsed)) : 45_000;
 }
 
+/** Whether automatic background triage may call the configured LLM. On-demand analysis stays available. */
+export function isAutoTriageLlmEnabled(): boolean {
+  return env("SOC_AUTO_TRIAGE_LLM")?.toLowerCase() !== "false";
+}
+
+/** Strips trailing slashes and accidental `/chat/completions` suffix pasted by admins. */
+export function normalizeOpenAiBaseUrl(url: string): string {
+  return url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/chat\/completions$/i, "")
+    .replace(/\/+$/, "");
+}
+
 function openAiBaseFromOllama(url: string): string {
-  const base = url.replace(/\/+$/, "");
-  return base.endsWith("/v1") ? base : `${base}/v1`;
+  const base = normalizeOpenAiBaseUrl(url);
+  return /\/v1(\/openai)?$/i.test(base) ? base : `${base}/v1`;
 }
 
 function envApiKey(provider: LlmProviderType): string | undefined {
@@ -104,7 +118,8 @@ export async function getLlmConfig(): Promise<LlmConfig | null> {
     }
   }
   apiKey ??= envApiKey(provider);
-  const baseUrl = text(json.baseUrl)?.replace(/\/+$/, "");
+  const rawBaseUrl = text(json.baseUrl);
+  const baseUrl = rawBaseUrl ? normalizeOpenAiBaseUrl(rawBaseUrl) : undefined;
   if (provider === "OPENAI_COMPAT" ? !baseUrl : !apiKey) return null;
   return { provider, apiKey, baseUrl, model: resolveModel(provider, text(json.model)) };
 }
@@ -119,8 +134,15 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch {
-    throw new LlmError("LLM_REQUEST_FAILED", "The LLM provider could not be reached or timed out.");
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new LlmError(
+        "LLM_REQUEST_FAILED",
+        `The LLM provider timed out after ${Math.round(timeoutMs / 1000)}s.`,
+      );
+    }
+    throw new LlmError("LLM_REQUEST_FAILED", "The LLM provider could not be reached.");
   }
   if (!response.ok) {
     throw new LlmError("LLM_REQUEST_FAILED", `The LLM provider answered with HTTP ${response.status}.`);
@@ -159,11 +181,12 @@ async function callProvider(config: LlmConfig, system: string, prompt: string, m
     }
   }
 
-  if (!config.baseUrl || !isSafeAdminServiceUrl(config.baseUrl)) {
+  const baseUrl = config.baseUrl ? normalizeOpenAiBaseUrl(config.baseUrl) : "";
+  if (!baseUrl || !isSafeAdminServiceUrl(baseUrl)) {
     throw new LlmError("LLM_NOT_CONFIGURED", "The LLM base URL is missing or not allowed.");
   }
   const body = (await postJson(
-    `${config.baseUrl}/chat/completions`,
+    `${baseUrl}/chat/completions`,
     config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {},
     {
       model: config.model,
@@ -178,14 +201,22 @@ async function callProvider(config: LlmConfig, system: string, prompt: string, m
   return body.choices?.[0]?.message?.content ?? "";
 }
 
-/** Parses model output, tolerating ```json fences and surrounding prose. */
+/** Parses model output, stripping `<think>` reasoning blocks, ```json fences, and surrounding prose. */
 export function extractJson(output: string): unknown {
-  const trimmed = output.trim();
+  const withoutThink = output.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  const hasUnclosedThink = /^\s*<think>/i.test(withoutThink);
+  const trimmed = withoutThink.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidates = [trimmed, fenced?.[1]?.trim()];
-  const start = trimmed.indexOf("{");
+  const candidates = [fenced?.[1]?.trim()];
+  if (!hasUnclosedThink) candidates.unshift(trimmed);
   const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) candidates.push(trimmed.slice(start, end + 1));
+  if (!hasUnclosedThink) {
+    const start = trimmed.indexOf("{");
+    if (start >= 0 && end > start) candidates.push(trimmed.slice(start, end + 1));
+  } else {
+    const lastOpen = trimmed.lastIndexOf("{");
+    if (lastOpen >= 0 && end > lastOpen) candidates.push(trimmed.slice(lastOpen, end + 1));
+  }
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
@@ -195,6 +226,31 @@ export function extractJson(output: string): unknown {
     }
   }
   throw new LlmError("LLM_INVALID_OUTPUT", "The model did not return valid JSON.");
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  provider: LlmProviderType;
+  model: string;
+  latencyMs: number;
+  autoTriage: boolean;
+}
+
+/** Sends a minimal JSON health-check prompt to verify connectivity, auth, and model output format. */
+export async function testLlmConnection(opts: GenerateOptions = {}): Promise<LlmTestResult> {
+  const startedAt = Date.now();
+  const { data, provider, model } = await generateJsonWithLlm(
+    'Health check. Reply with exactly {"ok":true}',
+    z.object({ ok: z.boolean() }),
+    { ...opts, maxTokens: 64 },
+  );
+  return {
+    ok: data.ok,
+    provider,
+    model,
+    latencyMs: Math.max(0, Date.now() - startedAt),
+    autoTriage: isAutoTriageLlmEnabled(),
+  };
 }
 
 export interface GenerateOptions {

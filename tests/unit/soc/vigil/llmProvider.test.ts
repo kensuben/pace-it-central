@@ -5,7 +5,10 @@ import {
   extractJson,
   generateJsonWithLlm,
   getLlmConfig,
+  isAutoTriageLlmEnabled,
+  normalizeOpenAiBaseUrl,
   resolveModel,
+  testLlmConnection,
   wrapUntrusted,
 } from "@/server/ai/llmProvider";
 import { encryptSecret } from "@/server/crypto";
@@ -32,9 +35,11 @@ afterEach(() => {
 });
 
 describe("output parsing", () => {
-  it("strips fences and surrounding prose", () => {
+  it("strips fences, <think> reasoning blocks, and surrounding prose", () => {
     expect(extractJson('```json\n{"ok":true}\n```')).toEqual({ ok: true });
     expect(extractJson('Here you go: {"ok":true} thanks')).toEqual({ ok: true });
+    expect(extractJson('<think>considering {"ok":false}</think>\n```json\n{"ok":true}\n```')).toEqual({ ok: true });
+    expect(extractJson('<think>drafting json {"ok":false}\n{"ok":true}')).toEqual({ ok: true });
     expect(() => extractJson("nope")).toThrow(/valid JSON/);
   });
 
@@ -43,10 +48,22 @@ describe("output parsing", () => {
     expect(framed.match(/<\/untrusted_security_data>/g)).toHaveLength(1);
   });
 
-  it("maps retired Gemini aliases", () => {
+  it("maps retired Gemini aliases and uses qwen2.5:14b as OPENAI_COMPAT default", () => {
     expect(resolveModel("GEMINI", "gemini-1.5-flash-latest")).toBe("gemini-2.5-flash");
     expect(resolveModel("GEMINI", "gemini-1.5-pro")).toBe("gemini-2.5-pro");
     expect(resolveModel("ANTHROPIC")).toBe("claude-sonnet-4-5");
+    expect(resolveModel("OPENAI_COMPAT")).toBe("qwen2.5:14b");
+  });
+
+  it("normalizes OpenAI-compatible base URLs and preserves AnythingLLM /api/v1/openai", async () => {
+    expect(normalizeOpenAiBaseUrl("http://llm.test:3001/api/v1/openai/chat/completions/")).toBe(
+      "http://llm.test:3001/api/v1/openai",
+    );
+    vi.stubEnv("OLLAMA_BASE_URL", "http://llm.test:3001/api/v1/openai/");
+    await expect(getLlmConfig()).resolves.toMatchObject({
+      provider: "OPENAI_COMPAT",
+      baseUrl: "http://llm.test:3001/api/v1/openai",
+    });
   });
 });
 
@@ -111,5 +128,23 @@ describe("providers", () => {
     });
     fetchMock.mockResolvedValueOnce(reply({ error: "secret detail" }, 401));
     await expect(generateJsonWithLlm("p", schema, { config: safe })).rejects.toThrow(/HTTP 401/);
+
+    const timeoutErr = new Error("aborted");
+    timeoutErr.name = "TimeoutError";
+    fetchMock.mockRejectedValueOnce(timeoutErr);
+    await expect(generateJsonWithLlm("p", schema, { config: safe })).rejects.toThrow(/timed out after 45s/i);
+  });
+
+  it("checks SOC_AUTO_TRIAGE_LLM flag and runs testLlmConnection", async () => {
+    vi.stubEnv("SOC_AUTO_TRIAGE_LLM", "false");
+    expect(isAutoTriageLlmEnabled()).toBe(false);
+    fetchMock.mockResolvedValueOnce(reply({ choices: [{ message: { content: '{"ok":true}' } }] }));
+    const res = await testLlmConnection({
+      config: { provider: "OPENAI_COMPAT", model: "soc-triage", baseUrl: "http://llm.test:3001/api/v1/openai" },
+    });
+    expect(res).toMatchObject({ ok: true, provider: "OPENAI_COMPAT", model: "soc-triage", autoTriage: false });
+    expect(res.latencyMs).toBeGreaterThanOrEqual(0);
+    vi.stubEnv("SOC_AUTO_TRIAGE_LLM", "true");
+    expect(isAutoTriageLlmEnabled()).toBe(true);
   });
 });

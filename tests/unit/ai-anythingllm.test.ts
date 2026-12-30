@@ -24,3 +24,19 @@ it("treats an AnythingLLM error (null content) as invalid output, so triage fall
   const config = { provider: "OPENAI_COMPAT" as const, baseUrl: "http://10.0.0.8:3001/api/v1/openai", model: "soc-triage" };
   await expect(generateJsonWithLlm("p", z.object({}), { config })).rejects.toMatchObject({ code: "LLM_INVALID_OUTPUT" });
 });
+
+it("strips accidental /chat/completions suffix pasted into AnythingLLM Base URL", async () => {
+  const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
+    Response.json({ choices: [{ message: { content: '{"ok":true}' } }] }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const config = {
+    provider: "OPENAI_COMPAT" as const,
+    baseUrl: "http://10.0.0.8:3001/api/v1/openai/chat/completions",
+    model: "soc-triage",
+  };
+  await expect(generateJsonWithLlm("p", z.object({ ok: z.boolean() }), { config })).resolves.toMatchObject({
+    data: { ok: true },
+  });
+  expect(fetchMock.mock.calls[0]![0]).toBe("http://10.0.0.8:3001/api/v1/openai/chat/completions");
+});
