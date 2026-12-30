@@ -112,12 +112,13 @@ describe("bundled Wazuh deployment stack", () => {
   it("ships Wazuh 5.0 Sigma YAML custom detection rules", () => {
     const sigma = readRepo("deploy/wazuh/rules-v5/pace-sigma-rules.yml");
     const rules = sigma.split(/^---$/m).slice(1);
-    expect(rules).toHaveLength(4);
+    expect(rules).toHaveLength(9);
     for (const rule of rules) for (const key of ["metadata:", "id:", "status:", "level:", "logsource:", "detection:"]) {
       expect(rule).toMatch(new RegExp(`^${key}`, "m"));
     }
-    expect(sigma).toContain("T1078.003");
-    expect(sigma).toContain("T1548.003");
+    for (const id of ["T1078.003", "T1548.003", "T1098.004", "T1136.001", "T1098.007", "T1685.005", "T1685"]) {
+      expect(sigma).toContain(id);
+    }
     expect(rules[0]).toContain("level: informational");
   });
 

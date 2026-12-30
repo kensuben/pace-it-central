@@ -10,6 +10,7 @@ import type { SocAlert } from "@/server/soc/alertStreamService";
 
 import { AiAnalysisPanel } from "./ai-analysis";
 import { useCurrentUser } from "./hooks";
+import { RemediationPanel } from "./remediation-panel";
 import { errorMessage, formatDateTime, mitreTechniqueUrl, sendJson } from "./soc-utils";
 import { Select, SeverityBadge, SlideOverDrawer } from "./ui";
 
@@ -340,7 +341,17 @@ export function AlertDetailModal({
         </pre>
       )}
       <div hidden={tab !== "AI Analysis"}>
-        <AiAnalysisPanel request={{ type: "alert", data: { ...alert } }} />
+        <div className="space-y-6">
+          <AiAnalysisPanel request={{ type: "alert", data: { ...alert } }} />
+          <RemediationPanel
+            request={{
+              type: "alert",
+              title: alert.title.slice(0, 500),
+              mitreIds: alert.mitreIds.slice(0, 20),
+              data: { ...alert },
+            }}
+          />
+        </div>
       </div>
     </SlideOverDrawer>
   );

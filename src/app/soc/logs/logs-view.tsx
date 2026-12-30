@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { AiAnalysisPanel } from "@/components/soc/ai-analysis";
 import { useApi, useDebounced } from "@/components/soc/hooks";
+import { RemediationPanel } from "@/components/soc/remediation-panel";
 import {
   buildQuery,
   downloadCsv,
@@ -447,7 +448,10 @@ export function LogsView({
           onClose={() => setAnalysing(null)}
           title={`AI analysis of ${analysing.length} events`}
         >
-          <AiAnalysisPanel request={{ type: "logs", logs: analysing }} />
+          <div className="space-y-6">
+            <AiAnalysisPanel request={{ type: "logs", logs: analysing }} />
+            <RemediationPanel request={{ type: "logs", logs: analysing }} />
+          </div>
         </Modal>
       )}
     </>

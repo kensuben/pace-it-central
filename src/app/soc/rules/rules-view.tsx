@@ -111,7 +111,7 @@ export function RulesView() {
         {},
       );
       toast.success(
-        `Release A synced: ${res.data.created} created, ${res.data.updated} updated (${res.data.total} total)`,
+        `PACE catalog synced: ${res.data.created} created, ${res.data.updated} updated (${res.data.total} total)`,
       );
       reload();
     } catch (failure) {
@@ -184,7 +184,7 @@ export function RulesView() {
               variant="outline"
             >
               <RefreshCw className={syncing ? "animate-spin" : undefined} size={14} />
-              Sync Release A Catalog
+              Sync PACE Rule Catalog
             </Button>
             <Button
               onClick={() =>

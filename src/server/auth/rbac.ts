@@ -5,6 +5,8 @@ const SELF_SERVICE_PATHS = new Set(["/api/auth/totp"]);
 
 // Mutation allow-lists (deny by default). Values are the first path segments under /api.
 const SOC_ANALYST_WRITES = [
+  "soc/ai/analyze",
+  "soc/ai/remediation",
   "soc/alerts",
   "soc/cases",
   "soc/approvals",
@@ -22,8 +24,8 @@ const IT_ENGINEER_WRITES = [
   "vendors", "vlan-memberships", "vlans",
   // ITAM / ITSM
   "assets", "organization", "people", "contracts", "licenses", "tickets", "itam",
-  // Device links
-  "soc/devices", "soc/device-links", "device-links",
+  // Device links & AI remediation advisor
+  "soc/ai/remediation", "soc/devices", "soc/device-links", "device-links",
 ];
 
 const WRITES: Record<Exclude<UserRole, "ADMIN">, readonly string[]> = {

@@ -20,14 +20,21 @@ describe("role matrix", () => {
 
   it("scopes analyst and engineer writes", () => {
     expect(canAccess("SOC_ANALYST", "POST", "/api/soc/approvals/1")).toBe(true);
+    expect(canAccess("SOC_ANALYST", "POST", "/api/soc/ai/analyze")).toBe(true);
+    expect(canAccess("SOC_ANALYST", "POST", "/api/soc/ai/remediation")).toBe(true);
+    expect(canAccess("SOC_ANALYST", "POST", "/api/soc/ai/test")).toBe(false);
     expect(canAccess("SOC_ANALYST", "PATCH", "/api/tickets/1")).toBe(true);
     expect(canAccess("SOC_ANALYST", "POST", "/api/soc/rules")).toBe(false);
     expect(canAccess("SOC_ANALYST", "POST", "/api/racks")).toBe(false);
     expect(canAccess("IT_ENGINEER", "POST", "/api/racks")).toBe(true);
     expect(canAccess("IT_ENGINEER", "PUT", "/api/soc/devices/1")).toBe(true);
+    expect(canAccess("IT_ENGINEER", "POST", "/api/soc/ai/remediation")).toBe(true);
+    expect(canAccess("IT_ENGINEER", "POST", "/api/soc/ai/analyze")).toBe(false);
+    expect(canAccess("IT_ENGINEER", "POST", "/api/soc/ai/test")).toBe(false);
     expect(canAccess("IT_ENGINEER", "POST", "/api/soc/approvals/1")).toBe(false);
     expect(canAccess("IT_ENGINEER", "POST", "/api/racks-other")).toBe(false);
     expect(canAccess("IT_ENGINEER", "GET", "/api/admin/audit")).toBe(false);
+    expect(canAccess("VIEWER", "POST", "/api/soc/ai/remediation")).toBe(false);
     expect(hasRole("ADMIN", ["VIEWER"])).toBe(true);
     expect(hasRole("VIEWER", ["SOC_ANALYST"])).toBe(false);
   });

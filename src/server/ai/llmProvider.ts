@@ -121,7 +121,13 @@ export async function getLlmConfig(): Promise<LlmConfig | null> {
   const rawBaseUrl = text(json.baseUrl);
   const baseUrl = rawBaseUrl ? normalizeOpenAiBaseUrl(rawBaseUrl) : undefined;
   if (provider === "OPENAI_COMPAT" ? !baseUrl : !apiKey) return null;
-  return { provider, apiKey, baseUrl, model: resolveModel(provider, text(json.model)) };
+  return {
+    provider,
+    apiKey,
+    baseUrl,
+    model: resolveModel(provider, text(json.model)),
+    knowledgeModel: text(json.knowledgeModel),
+  };
 }
 
 async function postJson(url: string, headers: Record<string, string>, body: unknown, timeoutMs: number) {

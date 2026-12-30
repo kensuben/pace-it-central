@@ -19,9 +19,15 @@ import {
 import {
   evaluateExclusionForAlert,
   EXCLUSION_TEMPLATES,
+  PACE_RULE_CATALOG,
   RELEASE_A_RULE_CATALOG,
   validateExclusionSafety,
 } from "@/server/soc/rulePolicy";
+import {
+  checkConnectedSilentSources,
+  runCor01Correlation,
+  runIam02Correlation,
+} from "@/server/soc/thresholdMonitorService";
 import {
   deleteOrArchiveSocRule,
   MITRE_TACTIC_IDS,
@@ -34,12 +40,113 @@ beforeEach(() => {
 });
 
 describe("Controlled exclusions & rulePolicy", () => {
-  it("provides EX-01..EX-04 templates and revised Release A catalog", () => {
+  it("provides EX-01..EX-04 templates and the full 30-rule PACE CSV catalog (+ OBS-03)", () => {
     expect(EXCLUSION_TEMPLATES.map((t) => t.id)).toEqual(["EX-01", "EX-02", "EX-03", "EX-04"]);
-    expect(RELEASE_A_RULE_CATALOG.some((r) => r.code === "IAM-01")).toBe(true);
-    expect(RELEASE_A_RULE_CATALOG.some((r) => r.code === "OBS-01" && r.mitreTechniqueId === null)).toBe(true);
-    expect(RELEASE_A_RULE_CATALOG.some((r) => r.code === "SOC-FIM-001" && r.mitreTechniqueId === null)).toBe(true);
-    expect(RELEASE_A_RULE_CATALOG.some((r) => r.code === "DEF-01" && r.mitreTactic === "Defense Impairment")).toBe(true);
+    expect(RELEASE_A_RULE_CATALOG).toBe(PACE_RULE_CATALOG);
+    expect(PACE_RULE_CATALOG).toHaveLength(31);
+    const byCode = new Map(PACE_RULE_CATALOG.map((r) => [r.code, r]));
+    // Release A corrections vs official CSV
+    expect(byCode.get("SOC-BF-001")?.mitreTechniqueId).toBe("T1110.001");
+    expect(byCode.get("SOC-FIM-001")?.mitreTechniqueId).toBeNull();
+    expect(byCode.get("LIN-01")?.mitreTechniqueId).toBe("T1098.004");
+    expect(byCode.get("LIN-02")?.mitreTechniqueId).toBe("T1136.001");
+    expect(byCode.get("IAM-01")?.mitreTechniqueId).toBe("T1098.007");
+    expect(byCode.get("IAM-02")?.mitreTechniqueId).toBe("T1110.001");
+    expect(byCode.get("WIN-01")?.mitreTechniqueId).toBe("T1685.005");
+    expect(byCode.get("WIN-01")?.mitreTactic).toBe("Defense Impairment");
+    expect(byCode.get("DEF-01")?.mitreTechniqueId).toBe("T1685");
+    expect(byCode.get("DEF-01")?.mitreTactic).toBe("Defense Impairment");
+    expect(byCode.get("OBS-01")?.mitreTechniqueId).toBeNull();
+    expect(byCode.get("OBS-02")?.mitreTechniqueId).toBeNull();
+    expect(byCode.get("COR-01")?.ruleKind).toBe("CORRELATION");
+    expect(byCode.has("LOG-01")).toBe(false);
+    // Release B & C missing-source GAP integrity
+    expect(byCode.get("M365-01")?.validationStatus).toBe("GAP");
+    expect(byCode.get("APP-01")?.validationStatus).toBe("GAP");
+    expect(byCode.get("VUL-01")?.validationStatus).toBe("READY");
+    expect(byCode.get("IAM-03")?.mitreTechniqueId).toBe("T1110.003");
+  });
+
+  it("runs IAM-02 exact-tuple correlation, COR-01 session->privilege correlation, and OBS-02 silent check", async () => {
+    const now = new Date("2026-12-30T08:00:00Z");
+    const lastFailMs = now.getTime() - 120_000;
+
+    // IAM-02: matches exact (source.ip, user.name, wazuh.agent.id) only when success >= lastFail
+    const iam02Search = vi
+      .fn()
+      .mockResolvedValueOnce({
+        aggregations: {
+          groups: {
+            buckets: [
+              {
+                key: { "source.ip": "203.0.113.9", "user.name": "alice", "wazuh.agent.id": "001" },
+                doc_count: 8,
+                last_fail: { value: lastFailMs },
+                last: { hits: { hits: [{ _source: { wazuh: { agent: { id: "001", name: "web01" } } } }] } },
+              },
+            ],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        hits: {
+          hits: [
+            {
+              _source: {
+                "@timestamp": new Date(lastFailMs + 30_000).toISOString(),
+                wazuh: { agent: { id: "001", name: "web01" } },
+              },
+            },
+          ],
+        },
+      });
+    const iamAlerts = await runIam02Correlation(now, iam02Search as never);
+    expect(iamAlerts).toHaveLength(1);
+    expect(iamAlerts[0]).toMatchObject({ ruleId: "PACE-IAM-02", mitreIds: ["T1110.001"], srcIp: "203.0.113.9" });
+    // Verify second query strictly filters exact user.name & source.ip & wazuh.agent.id (no NAT mixup)
+    const secondQueryStr = JSON.stringify(iam02Search.mock.calls[1]![1]);
+    expect(secondQueryStr).toContain('"user.name":"alice"');
+    expect(secondQueryStr).toContain('"source.ip":"203.0.113.9"');
+    expect(secondQueryStr).toContain('"wazuh.agent.id":"001"');
+
+    // COR-01: correlates privilege finding with preceding auth success within 30m
+    const corSearch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        hits: {
+          hits: [
+            {
+              _source: {
+                "@timestamp": now.toISOString(),
+                wazuh: { agent: { id: "002", name: "app01" }, rule: { title: "sudoers modified" } },
+                user: { name: "bob" },
+              },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        hits: {
+          hits: [{ _source: { "@timestamp": new Date(now.getTime() - 60_000).toISOString(), source: { ip: "192.168.1.50" } } }],
+        },
+      });
+    const corAlerts = await runCor01Correlation(now, corSearch as never);
+    expect(corAlerts).toHaveLength(1);
+    expect(corAlerts[0]).toMatchObject({ ruleId: "PACE-COR-01", mitreIds: [], agentId: "002" });
+
+    // OBS-02: alerts when connected source returns zero events
+    const notifyMock = vi.fn().mockResolvedValue({});
+    const obsRes = await checkConnectedSilentSources(now, {
+      prisma: {
+        alertSource: {
+          findMany: async () => [{ id: "s1", key: "wazuh-main", lastPolledAt: new Date(now.getTime() - 60_000) }],
+        },
+      } as never,
+      search: (async () => ({ hits: { total: { value: 0 }, hits: [] } })) as never,
+      notify: notifyMock,
+    });
+    expect(obsRes).toEqual({ checked: 1, silent: 1 });
+    expect(notifyMock).toHaveBeenCalledWith(expect.objectContaining({ ruleId: "PACE-OBS-02" }));
   });
 
   it("rejects overly broad or empty exclusions", () => {

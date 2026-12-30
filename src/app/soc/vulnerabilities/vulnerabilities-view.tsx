@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Layers, List, Search } from "lucide-react";
+import { Download, Layers, List, Search, Wrench } from "lucide-react";
 import { useState } from "react";
 import {
   Bar,
@@ -17,6 +17,7 @@ import {
 
 import { tooltipStyle } from "@/components/soc/alert-trend-chart";
 import { useApi, useDebounced } from "@/components/soc/hooks";
+import { RemediationPanel } from "@/components/soc/remediation-panel";
 import {
   buildQuery,
   downloadCsv,
@@ -30,6 +31,7 @@ import {
   ErrorBanner,
   inputClass,
   Loading,
+  Modal,
   PageHeader,
   Pagination,
   Panel,
@@ -38,7 +40,7 @@ import {
   Unavailable,
 } from "@/components/soc/ui";
 import { Button } from "@/components/ui/button";
-import type { VulnerabilityResult, VulnViewMode } from "@/server/soc/vulnerabilityService";
+import type { VulnerabilityPackageGroup, VulnerabilityResult, VulnViewMode } from "@/server/soc/vulnerabilityService";
 import type { WazuhAgent } from "@/server/soc/wazuhClient";
 
 const SEVERITIES = [
@@ -68,6 +70,7 @@ export function VulnerabilitiesView() {
   const [agentId, setAgentId] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [fixing, setFixing] = useState<VulnerabilityPackageGroup | null>(null);
   const debounced = useDebounced(search.trim());
   const filters = { severity, agentId, search: debounced, view };
   const { data, error } = useApi<Response>(
@@ -398,6 +401,15 @@ export function VulnerabilitiesView() {
                     >
                       <Search size={13} /> Inspect CVEs
                     </Button>
+                    <Button
+                      className="mt-1"
+                      onClick={() => setFixing(g)}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      <Wrench size={13} /> Suggest fix
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -470,6 +482,26 @@ export function VulnerabilitiesView() {
           total={view === "grouped" ? (data?.totalGroups ?? 0) : (data?.total ?? 0)}
         />
       </Panel>
+      {fixing && (
+        <Modal onClose={() => setFixing(null)} title={`Suggest fix: ${fixing.packageFamily}`}>
+          <RemediationPanel
+            request={{
+              type: "vulnerability",
+              packageFamily: fixing.packageFamily,
+              packageNames: fixing.packageNames.slice(0, 50),
+              packageVersion: fixing.packageVersion,
+              isKernel: fixing.isKernel,
+              inactiveKernel: fixing.inactiveKernel,
+              runningKernel: fixing.runningKernel,
+              agentName: fixing.agentName,
+              severity: fixing.highestSeverity,
+              maxScore: fixing.maxScore,
+              cveCount: fixing.cveCount,
+              cves: fixing.sampleCves.filter((cve) => /^CVE-\d{4}-\d{4,}$/i.test(cve)).slice(0, 20),
+            }}
+          />
+        </Modal>
+      )}
     </>
   );
 }

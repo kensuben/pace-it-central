@@ -39,6 +39,7 @@ const sectionSchemas = {
       enabled: flag,
       provider: z.enum(["ANTHROPIC", "GEMINI", "OPENAI_COMPAT"]),
       model: line(128),
+      knowledgeModel: line(128).default(""),
       baseUrl: serviceUrl,
       apiKey: secret,
       clearApiKey: clear,
@@ -134,7 +135,7 @@ const SECRET_FIELDS: Record<SettingsKey, readonly string[]> = {
 
 const DEFAULTS: Record<SettingsKey, Record<string, unknown>> = {
   wazuh: { managerUrl: "", apiUser: "", indexerUrl: "", indexerUser: "" },
-  llm: { enabled: false, provider: "ANTHROPIC", model: "", baseUrl: "" },
+  llm: { enabled: false, provider: "ANTHROPIC", model: "", knowledgeModel: "", baseUrl: "" },
   smtp: { host: "", port: 587, secure: false, user: "", from: "", to: "", allowSelfSigned: false },
   notifications: { emailEnabled: false, slackEnabled: false, ipWhitelist: [] },
   thresholds: {

@@ -4,6 +4,8 @@ export const LLM_PROVIDERS = ["ANTHROPIC", "GEMINI", "OPENAI_COMPAT"] as const;
 export type LlmProviderType = (typeof LLM_PROVIDERS)[number];
 
 export interface LlmConfig {
+  /** AnythingLLM workspace slug holding the remediation playbooks. Unset turns the feature off. */
+  knowledgeModel?: string;
   provider: LlmProviderType;
   model: string;
   apiKey?: string;

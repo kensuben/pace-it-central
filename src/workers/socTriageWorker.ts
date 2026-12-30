@@ -4,7 +4,12 @@ import { getPrismaClient } from "@/server/db/client";
 import { getAlertSourceAdapter } from "@/server/soc/alertSources";
 import { rescanOpenVulnerabilityCases } from "@/server/soc/ctiRescanService";
 import { checkStaleHostMetrics } from "@/server/soc/hostHealthAlertService";
-import { runThresholdMonitors } from "@/server/soc/thresholdMonitorService";
+import {
+  checkConnectedSilentSources,
+  runCor01Correlation,
+  runIam02Correlation,
+  runThresholdMonitors,
+} from "@/server/soc/thresholdMonitorService";
 import { ingestAlerts, pruneOldNoiseAlerts, releaseStaleClaims, triageAlert } from "@/server/soc/vigilEngine";
 import { mapWithConcurrency } from "@/server/soc/wazuhClient";
 
@@ -24,10 +29,12 @@ const RETENTION_DAYS = parseClampedInt(process.env.SOC_ALERT_RETENTION_DAYS, 30,
 const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const HEALTH_CHECK_INTERVAL_MS = 60_000;
 const THRESHOLD_INTERVAL_MS = 60_000;
+const OBS02_INTERVAL_MS = 15 * 60_000;
 const CTI_RESCAN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let lastPrunedAt = 0;
 let lastThresholdAt = 0;
+let lastObs02At = 0;
 let lastCtiRescanAt = 0;
 let lastHealthCheckAt = 0;
 
@@ -49,9 +56,17 @@ async function pollSources() {
       if (source.type === "WAZUH" && Date.now() - lastThresholdAt >= THRESHOLD_INTERVAL_MS) {
         lastThresholdAt = Date.now();
         try {
-          inserted += (await ingestAlerts(await runThresholdMonitors(), source.id)).inserted;
+          const [thresholdAlerts, iam02Alerts, cor01Alerts] = await Promise.all([
+            runThresholdMonitors(),
+            runIam02Correlation(),
+            runCor01Correlation(),
+          ]);
+          const combined = [...thresholdAlerts, ...iam02Alerts, ...cor01Alerts];
+          if (combined.length > 0) {
+            inserted += (await ingestAlerts(combined, source.id)).inserted;
+          }
         } catch (thresholdError) {
-          console.error(`SOC threshold monitor for ${source.key} failed`, thresholdError);
+          console.error(`SOC threshold/correlation monitor for ${source.key} failed`, thresholdError);
         }
       }
     } catch (error) {
@@ -95,6 +110,14 @@ async function tick() {
       await checkStaleHostMetrics();
     } catch (error) {
       console.error("SOC host health check failed", error);
+    }
+  }
+  if (Date.now() - lastObs02At >= OBS02_INTERVAL_MS) {
+    lastObs02At = Date.now();
+    try {
+      await checkConnectedSilentSources();
+    } catch (error) {
+      console.error("SOC OBS-02 silent source check failed", error);
     }
   }
   if (Date.now() - lastCtiRescanAt >= CTI_RESCAN_INTERVAL_MS) {

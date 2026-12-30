@@ -220,7 +220,7 @@ function WazuhForm({ data, reload }: FormProps) {
 
 function LlmForm({ data, reload }: FormProps) {
   const section = data.llm;
-  const form = useSection(section, ["enabled", "provider", "model", "baseUrl"], ["apiKey"]);
+  const form = useSection(section, ["enabled", "provider", "model", "knowledgeModel", "baseUrl"], ["apiKey"]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const note = !section.saved && data.environment.llm
@@ -265,6 +265,9 @@ function LlmForm({ data, reload }: FormProps) {
       <div className="sm:col-span-2"><Check form={form} label="Enable AI triage" name="enabled" /></div>
       <Field label="Provider"><Select {...form.text("provider")} options={[{ value: "ANTHROPIC", label: "Anthropic" }, { value: "GEMINI", label: "Google Gemini" }, { value: "OPENAI_COMPAT", label: "OpenAI-compatible / AnythingLLM / Ollama" }]} /></Field>
       <Field label="Model (blank for the default)"><input {...form.text("model")} maxLength={128} /></Field>
+      {form.values.provider === "OPENAI_COMPAT" && (
+        <Field label="Knowledge workspace (AnythingLLM slug, for fix suggestions)"><input {...form.text("knowledgeModel")} maxLength={128} placeholder="soc-knowledge" /></Field>
+      )}
       <Field label="Base URL (OpenAI-compatible only)" wide><input {...form.text("baseUrl")} placeholder="http://<host>:3001/api/v1/openai" type="url" /></Field>
       {form.values.provider === "OPENAI_COMPAT" && (
         <div className="space-y-1 text-sm text-muted-foreground sm:col-span-2">

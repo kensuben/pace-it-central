@@ -3,7 +3,7 @@ import { getPrismaClient } from "@/server/db/client";
 
 import {
   evaluateExclusionForAlert,
-  RELEASE_A_RULE_CATALOG,
+  PACE_RULE_CATALOG,
   validateExclusionSafety,
   type ExclusionSafetyInput,
 } from "./rulePolicy";
@@ -246,13 +246,13 @@ export async function simulateExclusionImpact(
   };
 }
 
-/** Idempotently upserts the revised 4 baseline rules and Release A pack without fabricating UUIDs. */
+/** Idempotently upserts the full 30-rule PACE catalog (+ OBS-03) and archives deprecated draft LOG-01. */
 export async function syncReleaseACatalog(): Promise<{ created: number; updated: number; total: number }> {
   const prisma = getPrismaClient();
   let created = 0;
   let updated = 0;
 
-  for (const seed of RELEASE_A_RULE_CATALOG) {
+  for (const seed of PACE_RULE_CATALOG) {
     const existing = await prisma.socRule.findUnique({ where: { code: seed.code } });
     if (!existing) {
       await prisma.socRule.create({
@@ -301,5 +301,18 @@ export async function syncReleaseACatalog(): Promise<{ created: number; updated:
     }
   }
 
-  return { created, updated, total: RELEASE_A_RULE_CATALOG.length };
+  // Soft-archive deprecated draft code LOG-01 (superseded by WIN-01 / T1685.005).
+  const legacyLog01 = await prisma.socRule.findUnique({ where: { code: "LOG-01" } });
+  if (legacyLog01 && !legacyLog01.archivedAt) {
+    await prisma.socRule.update({
+      where: { id: legacyLog01.id },
+      data: {
+        archivedAt: new Date(),
+        enabled: false,
+        gapReason: "Replaced by WIN-01 (T1685.005) per PACE 30-rule catalog.",
+      },
+    });
+  }
+
+  return { created, updated, total: PACE_RULE_CATALOG.length };
 }

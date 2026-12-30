@@ -1,13 +1,13 @@
-# PACE IT Central — Wazuh 5.0 detection rules.
+# PACE IT Central — Wazuh 5.0 detection rules (Release A — 9 rules).
 # Create each rule in Ruleset Management (draft -> test -> custom), then add it to a detector:
 # a rule outside a detector never produces a finding. Wazuh replaces `id` with a new UUID;
-# copy that UUID into "Wazuh rule IDs" at /soc/rules.
-# Brute force is counted by src/server/soc/thresholdMonitorService.ts, not here.
+# copy that UUID into "Wazuh rule IDs" / "Native Rule UUIDs" at /soc/rules.
+# Brute force & correlations are computed by src/server/soc/thresholdMonitorService.ts.
 ---
 metadata:
   title: PACE SSH logon failed (SOC-BF-001)
   author: PACE IT Central
-  description: One failed logon. Context only; the threshold monitor decides whether it is an attack.
+  description: One failed logon. Context only; PACE-BF-001A counts >=8 failures/5m per source+user+host.
 id: 7a5f3c10-5001-4d0e-9b10-000000100300
 status: test
 level: informational
@@ -50,7 +50,7 @@ mitre:
 metadata:
   title: PACE account database modified (SOC-FIM-001)
   author: PACE IT Central
-  description: /etc/passwd or /etc/shadow changed. A password change is normal, so no ATT&CK technique is claimed.
+  description: /etc/passwd, /etc/shadow, /etc/group or /etc/gshadow changed. Password change is normal; no ATT&CK tag.
 id: 7a5f3c10-5001-4d0e-9b10-000000100500
 status: test
 level: medium
@@ -61,14 +61,14 @@ logsource:
   product: linux
 detection:
   selection:
-    file.path: [/etc/passwd, /etc/shadow]
+    file.path: [/etc/passwd, /etc/shadow, /etc/group, /etc/gshadow]
   condition: selection
 falsepositives: [Password change, Package installation]
 ---
 metadata:
   title: PACE sudoers modified (SOC-PE-001)
   author: PACE IT Central
-  description: /etc/sudoers or a file in /etc/sudoers.d changed. Compare with the approved change.
+  description: /etc/sudoers or a file in /etc/sudoers.d changed. Compare with the approved change (DET0052).
 id: 7a5f3c10-5001-4d0e-9b10-000000100502
 status: test
 level: high
@@ -86,3 +86,117 @@ mitre:
   tactic: {id: [TA0004], name: [Privilege Escalation]}
   technique: {id: [T1548], name: [Abuse Elevation Control Mechanism]}
   subtechnique: {id: [T1548.003], name: [Sudo and Sudo Caching]}
+---
+metadata:
+  title: PACE SSH authorized_keys modified (LIN-01)
+  author: PACE IT Central
+  description: SSH authorized_keys changed outside approved key rotation. Verify key fingerprint only.
+id: 7a5f3c10-5001-4d0e-9b10-000000100601
+status: test
+level: high
+enabled: true
+tags: [pace.lin_01]
+logsource:
+  category: file_change
+  product: linux
+detection:
+  selection:
+    file.path|endswith: /authorized_keys
+  condition: selection
+falsepositives: [Approved SSH key rotation, Configuration management]
+mitre:
+  tactic: {id: [TA0003], name: [Persistence]}
+  technique: {id: [T1098], name: [Account Manipulation]}
+  subtechnique: {id: [T1098.004], name: [SSH Authorized Keys]}
+---
+metadata:
+  title: PACE local account created (LIN-02)
+  author: PACE IT Central
+  description: Local user created via useradd or adduser. Separate package-installed service accounts from interactive users.
+id: 7a5f3c10-5001-4d0e-9b10-000000100602
+status: test
+level: high
+enabled: true
+tags: [pace.lin_02]
+logsource:
+  category: process_creation
+  product: linux
+detection:
+  selection_proc:
+    process.name: [useradd, adduser]
+  selection_action:
+    event.action: user-created
+  condition: selection_proc or selection_action
+falsepositives: [Approved onboarding, Package installation]
+mitre:
+  tactic: {id: [TA0003], name: [Persistence]}
+  technique: {id: [T1136], name: [Create Account]}
+  subtechnique: {id: [T1136.001], name: [Local Account]}
+---
+metadata:
+  title: PACE privileged group membership added (IAM-01)
+  author: PACE IT Central
+  description: Member added to privileged group (Windows 4728/4732/4756 or Linux usermod/gpasswd). Verify change ticket.
+id: 7a5f3c10-5001-4d0e-9b10-000000100701
+status: test
+level: high
+enabled: true
+tags: [pace.iam_01]
+logsource:
+  category: iam
+  product: any
+detection:
+  selection_win:
+    event.code: ["4728", "4732", "4756"]
+  selection_linux:
+    process.name: [usermod, gpasswd]
+  condition: selection_win or selection_linux
+falsepositives: [Approved privileged access request]
+mitre:
+  tactic: {id: [TA0003], name: [Persistence]}
+  technique: {id: [T1098], name: [Account Manipulation]}
+  subtechnique: {id: [T1098.007], name: [Additional Local or Domain Groups]}
+---
+metadata:
+  title: PACE Windows Security event log cleared (WIN-01)
+  author: PACE IT Central
+  description: Windows Security audit log cleared (Event 1102). Verify SID, logon ID, and approved maintenance.
+id: 7a5f3c10-5001-4d0e-9b10-000000100801
+status: test
+level: high
+enabled: true
+tags: [pace.win_01]
+logsource:
+  category: security_audit
+  product: windows
+detection:
+  selection:
+    event.code: "1102"
+  condition: selection
+falsepositives: [Approved log maintenance]
+mitre:
+  tactic: {id: [TA0112], name: [Defense Impairment]}
+  technique: {id: [T1685], name: [Disable or Modify Tools]}
+  subtechnique: {id: [T1685.005], name: [Clear Windows Event Logs]}
+---
+metadata:
+  title: PACE security agent or defense service tampered (DEF-01)
+  author: PACE IT Central
+  description: Active stop, disable, or tamper against wazuh-agent, auditd, or WinDefend. Pure heartbeat loss maps to OBS-01.
+id: 7a5f3c10-5001-4d0e-9b10-000000100901
+status: test
+level: high
+enabled: true
+tags: [pace.def_01]
+logsource:
+  category: service
+  product: any
+detection:
+  selection:
+    event.action: [service-stopped, service-disabled, package-removed]
+    service.name: [wazuh-agent, auditd, WinDefend]
+  condition: selection
+falsepositives: [Approved agent upgrade or reboot]
+mitre:
+  tactic: {id: [TA0112], name: [Defense Impairment]}
+  technique: {id: [T1685], name: [Disable or Modify Tools]}

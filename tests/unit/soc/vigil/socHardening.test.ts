@@ -273,19 +273,34 @@ describe("A5 — KEV and EPSS rescan", () => {
 });
 
 describe("A11 — failed logon thresholds", () => {
-  const bucket = (count: number, users: number) => ({
+  const bucket = (count: number, users: number, perUser?: Array<{ key: string; doc_count: number }>) => ({
     key: { "source.ip": "203.0.113.5", "user.name": "root", "wazuh.agent.id": "001" },
     doc_count: count,
     users: { value: users },
+    ...(perUser ? { per_user: { buckets: perUser } } : {}),
     last: { hits: { hits: [{ _source: { wazuh: { agent: { id: "001", name: "web" } } } }] } },
   });
-  const run = (count: number, users: number, now = new Date("2026-12-30T01:05:00Z")) =>
-    runThresholdMonitors(now, (async () => ({ aggregations: { groups: { buckets: [bucket(count, users)] } } })) as never);
+  const run = (
+    count: number,
+    users: number,
+    now = new Date("2026-12-30T01:05:00Z"),
+    perUser?: Array<{ key: string; doc_count: number }>,
+  ) =>
+    runThresholdMonitors(now, (async () => ({ aggregations: { groups: { buckets: [bucket(count, users, perUser)] } } })) as never);
 
-  it("fires at 8, not at 7, and separates guessing from spraying", async () => {
+  it("fires at 8, not at 7, and separates guessing from IAM-03 spraying (>=10 users, <=3 each)", async () => {
     expect(await run(7, 1)).toHaveLength(0);
     expect((await run(8, 1)).map((a) => a.mitreIds[0])).toEqual(["T1110.001"]);
-    expect((await run(8, 5)).map((a) => a.mitreIds[0])).toEqual(["T1110.001", "T1110.003"]);
+    const sprayAccounts = Array.from({ length: 10 }, (_, i) => ({ key: `u${i}`, doc_count: 1 }));
+    expect((await run(10, 10, new Date("2026-12-30T01:05:00Z"), sprayAccounts)).map((a) => a.mitreIds[0])).toEqual([
+      "T1110.001",
+      "T1110.003",
+    ]);
+    // 10 accounts present, but only 2 have <=3 failures (rest are noisy brute force) -> do not fire IAM-03
+    const noisyAccounts = Array.from({ length: 10 }, (_, i) => ({ key: `u${i}`, doc_count: i < 2 ? 1 : 6 }));
+    expect((await run(50, 10, new Date("2026-12-30T01:05:00Z"), noisyAccounts)).map((a) => a.mitreIds[0])).toEqual([
+      "T1110.001",
+    ]);
   });
 
   it("reuses one ID per hour so repeats are dropped by the unique key", async () => {
