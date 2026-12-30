@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { lookupGeoIps, resetGeoipCache } from "@/server/soc/geoipService";
+import {
+  lookupGeoIps,
+  mergePublicSourceIpBuckets,
+  resetGeoipCache,
+  resetGeoipRouteCache,
+  resolveTopAttackOrigins,
+} from "@/server/soc/geoipService";
 import { fetchNodeMetrics, parsePrometheus, summarizeNodeMetrics } from "@/server/soc/metricsService";
 
 const fetchMock = vi.fn<(url: string) => Promise<Response>>();
@@ -10,6 +16,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
   resetGeoipCache();
+  resetGeoipRouteCache();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -62,5 +69,39 @@ describe("GeoIP", () => {
     fetchMock.mockImplementation(async () => geo());
     await lookupGeoIps(Array.from({ length: 40 }, (_, i) => `8.8.4.${i}`));
     expect(fetchMock).toHaveBeenCalledTimes(30);
+  });
+
+  it("merges Wazuh 5.0 source.ip with legacy data.srcip without double-counting and tracks unresolved public IPs", async () => {
+    const counts = mergePublicSourceIpBuckets({
+      wcsBuckets: [
+        { key: "77.91.65.31", doc_count: 14 },
+        { key: "77.91.65.33", doc_count: 9 },
+        { key: "192.168.1.10", doc_count: 99 },
+      ],
+      legacyBuckets: [
+        { key: "77.91.65.31", doc_count: 10 },
+        { key: "10.0.0.5", doc_count: 50 },
+      ],
+      altBuckets: [{ key: "77.91.65.36", doc_count: 5 }],
+    });
+    expect([...counts.entries()]).toEqual([
+      ["77.91.65.31", 14],
+      ["77.91.65.33", 9],
+      ["77.91.65.36", 5],
+    ]);
+
+    fetchMock.mockImplementation(async (url) =>
+      url.endsWith("77.91.65.31")
+        ? new Response(JSON.stringify({ success: true, country: "Netherlands", country_code: "NL", latitude: 52.37, longitude: 4.89 }))
+        : new Response("", { status: 500 }),
+    );
+    const result = await resolveTopAttackOrigins(counts);
+    expect(result.locations).toMatchObject([
+      { ip: "77.91.65.31", country: "Netherlands", count: 14 },
+    ]);
+    expect(result.unresolvedSources).toEqual([
+      { ip: "77.91.65.33", count: 9 },
+      { ip: "77.91.65.36", count: 5 },
+    ]);
   });
 });

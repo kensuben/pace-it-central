@@ -1,11 +1,12 @@
 "use client";
 
 import { geoNaturalEarth1, geoPath } from "d3-geo";
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { feature } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 
-import type { GeoLocation } from "@/server/soc/geoipService";
+import type { GeoLocation, UnresolvedSource } from "@/server/soc/geoipService";
 
 import { useApi } from "./hooks";
 import { EmptyState, ErrorBanner, Panel, Unavailable } from "./ui";
@@ -21,6 +22,7 @@ export function GeoMap() {
     available: boolean;
     message?: string;
     locations: Attacker[];
+    unresolvedSources?: UnresolvedSource[];
   }>("/api/soc/geoip", 300_000);
   const [world, setWorld] = useState<World | null>(null);
   const [atlasError, setAtlasError] = useState<string | null>(null);
@@ -50,6 +52,7 @@ export function GeoMap() {
   }, [world]);
 
   const locations = data?.locations ?? [];
+  const unresolvedSources = data?.unresolvedSources ?? [];
   const max = Math.max(1, ...locations.map((l) => l.count));
 
   return (
@@ -59,11 +62,33 @@ export function GeoMap() {
     >
       <ErrorBanner message={error ?? atlasError} />
       {data && !data.available && <Unavailable message={data.message} />}
-      {data?.available && locations.length === 0 && (
+      {data?.available && locations.length === 0 && unresolvedSources.length === 0 && (
         <EmptyState
           hint="Private and LAN addresses have no geographic location."
           title="No public source addresses to plot"
         />
+      )}
+      {data?.available && locations.length === 0 && unresolvedSources.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            Top public source IPs detected (GeoIP lookup unavailable or disabled):
+          </p>
+          <ul className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+            {unresolvedSources.slice(0, 10).map((s) => (
+              <li className="flex justify-between gap-3" key={s.ip}>
+                <Link
+                  className="truncate font-mono text-xs text-[#59cbe8] hover:underline"
+                  href={`/soc/logs?search=${encodeURIComponent(s.ip)}`}
+                >
+                  {s.ip}
+                </Link>
+                <span className="font-semibold tabular-nums">
+                  {s.count.toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {map && locations.length > 0 && (
         <>
@@ -105,13 +130,18 @@ export function GeoMap() {
             })}
           </svg>
           <ul className="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-            {locations.slice(0, 6).map((l) => (
+            {locations.slice(0, 10).map((l) => (
               <li className="flex justify-between gap-3" key={l.ip}>
                 <span className="truncate">
-                  {l.ip}{" "}
+                  <Link
+                    className="font-mono text-xs text-[#59cbe8] hover:underline"
+                    href={`/soc/logs?search=${encodeURIComponent(l.ip)}`}
+                  >
+                    {l.ip}
+                  </Link>{" "}
                   <span className="text-muted-foreground">{l.country}</span>
                 </span>
-                <span className="font-semibold">
+                <span className="font-semibold tabular-nums">
                   {l.count.toLocaleString()}
                 </span>
               </li>

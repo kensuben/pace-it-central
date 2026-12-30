@@ -1,38 +1,64 @@
 import { isBlockedIpAddress } from "@/lib/security";
 import { requireAuth } from "@/server/auth";
-import { lookupGeoIps, type GeoLocation } from "@/server/soc/geoipService";
+import { getPrismaClient } from "@/server/db/client";
+import {
+  getCachedAttackOrigins,
+  mergePublicSourceIpBuckets,
+  resolveTopAttackOrigins,
+  setCachedAttackOrigins,
+} from "@/server/soc/geoipService";
 import { ALERT_INDEX, indexerSearch } from "@/server/soc/indexerClient";
 
 import { handle, upstream } from "../system/_shared";
 
-type Attacker = GeoLocation & { count: number };
-let cached: { expiresAt: number; locations: Attacker[] } | null = null;
-
-async function topAttackers(): Promise<Attacker[]> {
+async function topAttackers() {
   const response = await indexerSearch(ALERT_INDEX, {
     size: 0,
     query: { range: { "@timestamp": { gte: "now-7d" } } },
-    aggs: { sources: { terms: { field: "data.srcip", size: 500 } } },
+    aggs: {
+      sources_wcs: { terms: { field: "source.ip", size: 500 } },
+      sources_legacy: { terms: { field: "data.srcip", size: 500 } },
+      sources_alt: { terms: { field: "data.src_ip", size: 500 } },
+    },
   });
-  const counts = new Map(
-    (response.aggregations?.sources?.buckets ?? [])
-      .filter((b) => !isBlockedIpAddress(String(b.key)))
-      .slice(0, 30)
-      .map((b) => [String(b.key), b.doc_count]),
-  );
-  const locations = await lookupGeoIps([...counts.keys()]);
-  return locations.map((l) => ({ ...l, count: counts.get(l.ip) ?? 0 })).sort((a, b) => b.count - a.count);
+
+  const counts = mergePublicSourceIpBuckets({
+    wcsBuckets: response.aggregations?.sources_wcs?.buckets,
+    legacyBuckets: response.aggregations?.sources_legacy?.buckets,
+    altBuckets: response.aggregations?.sources_alt?.buckets,
+  });
+
+  // Fallback to PostgreSQL SocAlertEvent.srcIp if OpenSearch returned zero public IPs.
+  if (counts.size === 0) {
+    try {
+      const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const rows = await getPrismaClient().socAlertEvent.groupBy({
+        by: ["srcIp"],
+        where: { srcIp: { not: null }, occurredAt: { gte: since7d } },
+        _count: { _all: true },
+      });
+      for (const row of rows) {
+        const ip = row.srcIp?.trim();
+        if (!ip || isBlockedIpAddress(ip)) continue;
+        counts.set(ip, Math.max(counts.get(ip) ?? 0, row._count._all));
+      }
+    } catch {
+      // Ignore DB fallback error and return empty result.
+    }
+  }
+
+  return resolveTopAttackOrigins(counts);
 }
 
 export function GET(request: Request) {
   return handle(async () => {
     await requireAuth(request);
-    return upstream({ locations: [] }, async () => {
-      if (cached && cached.expiresAt > Date.now()) return { locations: cached.locations };
-      const locations = await topAttackers();
-      // Do not pin an empty result: lookups may have failed transiently.
-      if (locations.length) cached = { expiresAt: Date.now() + 10 * 60_000, locations };
-      return { locations };
+    return upstream({ locations: [], unresolvedSources: [] }, async () => {
+      const cached = getCachedAttackOrigins();
+      if (cached) return cached;
+      const result = await topAttackers();
+      setCachedAttackOrigins(result.locations, result.unresolvedSources);
+      return result;
     });
   });
 }
