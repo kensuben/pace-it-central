@@ -19,7 +19,14 @@ function createPrismaClient(): PrismaClient {
     throw new Error("DATABASE_URL is required to connect to PostgreSQL.");
   }
 
-  const adapter = new PrismaPg({ connectionString });
+  const rawMax = Number.parseInt(process.env.DB_POOL_MAX ?? "", 10);
+  const max = Number.isFinite(rawMax) ? Math.max(2, Math.min(30, rawMax)) : 10;
+  const adapter = new PrismaPg({
+    connectionString,
+    max,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+  });
   return new PrismaClient({ adapter });
 }
 
@@ -33,10 +40,9 @@ export function getPrismaClient(): PrismaClient {
   }
   const client = globalForPrisma.prisma ?? createPrismaClient();
 
-  if (process.env.NODE_ENV !== "production") {
-    globalForPrisma.prisma = client;
-    globalForPrisma.prismaSchemaSignature = schemaSignature;
-  }
+  // Always cache the singleton (including production) so every route & middleware shares one pg.Pool.
+  globalForPrisma.prisma = client;
+  globalForPrisma.prismaSchemaSignature = schemaSignature;
 
   return client;
 }

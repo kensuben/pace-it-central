@@ -96,9 +96,10 @@ function rangeName<K extends string>(ranges: Record<K, { gte: number; lt?: numbe
 export const severityFromLevel = (level: number): AlertSeverity => rangeName(SEVERITY_RANGES, level);
 export const logLevelFromRule = (level: number): LogLevel => rangeName(LOG_LEVEL_RANGES, level);
 
-function asArray(value: string | string[] | undefined): string[] {
+function asArray(value: unknown): string[] {
   if (!value) return [];
-  return Array.isArray(value) ? value.filter(Boolean) : [value];
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  return typeof value === "string" ? [value] : [];
 }
 
 export interface RawAlert {
@@ -181,21 +182,21 @@ export interface SocAlert {
 }
 
 export function normalizeAlert(hit: SearchHit<RawAlert>): SocAlert {
-  const src = hit._source;
+  const src = hit?._source ?? ({} as RawAlert);
   const rawLevel = src.wazuh?.rule?.level ?? src.rule?.level;
   const level = wcsLevelToNumeric(rawLevel);
   const data = src.data ?? {};
   const hostIp = Array.isArray(src.host?.ip) ? src.host.ip[0] : src.host?.ip;
   const groups = [
-    ...(src.wazuh?.rule?.groups ?? []),
-    ...(src.rule?.groups ?? []),
+    ...asArray(src.wazuh?.rule?.groups),
+    ...asArray(src.rule?.groups),
     ...asArray(src.event?.category),
   ];
   const mitreIds = [
-    ...new Set([...asArray(src.threat?.technique?.id), ...(src.rule?.mitre?.id ?? [])]),
+    ...new Set([...asArray(src.threat?.technique?.id), ...asArray(src.rule?.mitre?.id)]),
   ];
   const mitreTactics = [
-    ...new Set([...asArray(src.threat?.tactic?.name), ...(src.rule?.mitre?.tactic ?? [])]),
+    ...new Set([...asArray(src.threat?.tactic?.name), ...asArray(src.rule?.mitre?.tactic)]),
   ];
   return {
     id: hit._id,

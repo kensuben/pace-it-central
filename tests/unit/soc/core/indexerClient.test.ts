@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { normalizeAlert } from "@/server/soc/alertStreamService";
 import { indexerSearch } from "@/server/soc/indexerClient";
 
 vi.mock("@/server/db/client", () => ({
@@ -50,5 +51,28 @@ describe("indexerClient", () => {
     vi.stubEnv("WAZUH_INDEXER_PASSWORD", "");
     await expect(indexerSearch("x", {})).rejects.toMatchObject({ code: "NOT_CONFIGURED", status: 503 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("wraps malformed JSON or body timeouts into IndexerError and retries aggs on HTTP 400", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("{not-json", { status: 200 }));
+    await expect(indexerSearch("x", {})).rejects.toMatchObject({ code: "NETWORK", status: 502 });
+
+    fetchMock.mockResolvedValueOnce(new Response("bad agg", { status: 400 }));
+    fetchMock.mockResolvedValueOnce(new Response("{}"));
+    await indexerSearch("x", { size: 1, aggs: {} }, { fallbackBodyWithoutAggs: { size: 1 } });
+    expect(fetchMock.mock.calls[2][1]?.body).toBe('{"size":1}');
+  });
+
+  it("normalizes alerts safely when source fields are missing or non-array", () => {
+    const alert = normalizeAlert({
+      _id: "h1",
+      _source: {
+        rule: { groups: "sshd" as unknown as string[], mitre: { id: "T1110" as unknown as string[] } },
+        wazuh: { rule: { level: "high", groups: { bad: true } as unknown as string[] } },
+      },
+    });
+    expect(alert.severity).toBe("high");
+    expect(alert.rule.groups).toEqual(["sshd"]);
+    expect(alert.rule.mitre.ids).toEqual(["T1110"]);
   });
 });

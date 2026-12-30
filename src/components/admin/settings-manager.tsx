@@ -237,12 +237,14 @@ function LlmForm({ data, reload }: FormProps) {
           provider: string;
           model: string;
           latencyMs: number;
+          enabled?: boolean;
         }>("/api/soc/ai/test", { method: "POST" })
       ).data;
       if (result.ok) {
+        const suffix = result.enabled === false ? " — AI triage is currently OFF" : "";
         setTestResult({
           ok: true,
-          text: `Connected: ${result.provider} / ${result.model} (${result.latencyMs} ms)`,
+          text: `Connected: ${result.provider} / ${result.model} (${result.latencyMs} ms)${suffix}`,
         });
       } else {
         setTestResult({

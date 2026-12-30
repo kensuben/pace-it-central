@@ -22,3 +22,15 @@ it("replaces an old cached client and reuses the new client", async () => {
   expect(getPrismaClient()).toBe(current);
   expect(mocks.created).toHaveBeenCalledTimes(1);
 });
+
+it("caches the Prisma client singleton in production to prevent connection pool leaks", async () => {
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("DATABASE_URL", "postgresql://localhost/prod");
+  const { getPrismaClient } = await import("@/server/db/client");
+  const first = getPrismaClient();
+  const second = getPrismaClient();
+  const third = getPrismaClient();
+  expect(second).toBe(first);
+  expect(third).toBe(first);
+  expect(mocks.created).toHaveBeenCalledTimes(1);
+});

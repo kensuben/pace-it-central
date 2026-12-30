@@ -70,11 +70,20 @@ export async function indexerRequest<T>(
     throw new IndexerError(describeNetworkError(error, "Wazuh Indexer"), 503, "NETWORK");
   }
   if (!response.ok) {
-    const details = (await response.text()).slice(0, 500);
+    let details = "";
+    try {
+      details = (await response.text()).slice(0, 500);
+    } catch {
+      details = "";
+    }
     const code = response.status === 401 || response.status === 403 ? "AUTH_FAILED" : "HTTP_ERROR";
     throw new IndexerError(`Wazuh Indexer returned HTTP ${response.status}.`, response.status, code, details);
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw new IndexerError(describeNetworkError(error, "Wazuh Indexer response body"), 502, "NETWORK");
+  }
 }
 
 export async function indexerSearch<T = Record<string, unknown>>(
@@ -86,8 +95,12 @@ export async function indexerSearch<T = Record<string, unknown>>(
   try {
     return await indexerRequest<SearchResponse<T>>(path, { body });
   } catch (error) {
-    // Some OpenSearch versions fail in the aggregation reduce phase while plain searches work.
-    if (options.fallbackBodyWithoutAggs && error instanceof IndexerError && error.status === 500) {
+    // Some OpenSearch versions fail in the aggregation phase while plain searches work.
+    if (
+      options.fallbackBodyWithoutAggs &&
+      error instanceof IndexerError &&
+      (error.status === 500 || error.status === 400)
+    ) {
       return indexerRequest<SearchResponse<T>>(path, { body: options.fallbackBodyWithoutAggs });
     }
     throw error;

@@ -96,14 +96,15 @@ function text(value: unknown): string | undefined {
 /**
  * The stored IntegrationConfig('llm') row wins, including when it is disabled.
  * Environment variables apply only when no row exists. Null means "no LLM".
+ * Pass `{ allowDisabled: true }` only for explicit admin connectivity tests.
  */
-export async function getLlmConfig(): Promise<LlmConfig | null> {
+export async function getLlmConfig(options: { allowDisabled?: boolean } = {}): Promise<LlmConfig | null> {
   const row = await getPrismaClient().integrationConfig.findUnique({ where: { key: "llm" } });
   if (!row) return configFromEnv();
 
   const json = (row.configJson ?? {}) as Record<string, unknown>;
   const enabled = typeof json.enabled === "boolean" ? json.enabled : row.isEnabled;
-  if (!enabled) return null;
+  if (!enabled && !options.allowDisabled) return null;
   const provider = LLM_PROVIDERS.find((candidate) => candidate === json.provider);
   if (!provider) return null;
 
@@ -240,15 +241,23 @@ export interface LlmTestResult {
   model: string;
   latencyMs: number;
   autoTriage: boolean;
+  enabled: boolean;
 }
 
 /** Sends a minimal JSON health-check prompt to verify connectivity, auth, and model output format. */
 export async function testLlmConnection(opts: GenerateOptions = {}): Promise<LlmTestResult> {
+  let config = opts.config;
+  let enabled = Boolean(opts.config);
+  if (config === undefined) {
+    const active = await getLlmConfig();
+    enabled = Boolean(active);
+    config = active ?? (await getLlmConfig({ allowDisabled: true }));
+  }
   const startedAt = Date.now();
   const { data, provider, model } = await generateJsonWithLlm(
     'Health check. Reply with exactly {"ok":true}',
     z.object({ ok: z.boolean() }),
-    { ...opts, maxTokens: 64 },
+    { ...opts, config, maxTokens: 64 },
   );
   return {
     ok: data.ok,
@@ -256,6 +265,7 @@ export async function testLlmConnection(opts: GenerateOptions = {}): Promise<Llm
     model,
     latencyMs: Math.max(0, Date.now() - startedAt),
     autoTriage: isAutoTriageLlmEnabled(),
+    enabled,
   };
 }
 

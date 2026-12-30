@@ -147,4 +147,26 @@ describe("providers", () => {
     vi.stubEnv("SOC_AUTO_TRIAGE_LLM", "true");
     expect(isAutoTriageLlmEnabled()).toBe(true);
   });
+
+  it("allows testLlmConnection while DB row is disabled without enabling runtime triage", async () => {
+    findUnique.mockResolvedValue({
+      isEnabled: false,
+      configJson: {
+        enabled: false,
+        provider: "OPENAI_COMPAT",
+        model: "soc-triage",
+        baseUrl: "https://192.168.50.5/api/v1/openai",
+      },
+      secretsEnc: encryptSecret(JSON.stringify({ apiKey: "scoped-key" })),
+    });
+    await expect(getLlmConfig()).resolves.toBeNull();
+    fetchMock.mockResolvedValueOnce(reply({ choices: [{ message: { content: '{"ok":true}' } }] }));
+    const res = await testLlmConnection();
+    expect(res).toMatchObject({
+      ok: true,
+      enabled: false,
+      provider: "OPENAI_COMPAT",
+      model: "soc-triage",
+    });
+  });
 });
