@@ -29,6 +29,8 @@ export interface Asset {
   warrantyExpiry: string | null;
   purchaseCostVnd: number | null;
   notes: string | null;
+  exposure?: string;
+  businessTier?: string;
   externalSource: ItamSource;
   externalId: string | null;
   lastSyncedAt: string | null;

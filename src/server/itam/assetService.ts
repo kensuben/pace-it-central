@@ -39,6 +39,10 @@ const assetShape = {
   warrantyExpiry: dateInput.nullable().optional(),
   purchaseCostVnd: moneyInput.nullable().optional(),
   notes: optionalText(4000),
+  exposure: z
+    .enum(["INTERNET_REACHABLE", "INTERNAL_REACHABLE", "LOCAL_PREREQ", "CONSTRAINED_VERIFIED", "UNKNOWN"])
+    .optional(),
+  businessTier: z.enum(["TIER_0", "PRODUCTION", "STANDARD", "LAB", "UNKNOWN"]).optional(),
 };
 const createAssetSchema = z.strictObject(assetShape);
 const updateAssetSchema = z.strictObject(assetShape).partial();

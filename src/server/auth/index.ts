@@ -23,11 +23,20 @@ export interface SessionUser {
   name: string;
   role: UserRole;
   totpEnabled?: boolean;
+  /** Privileged account signed in with a password only: nothing but 2FA setup is allowed. */
+  mustEnableTotp?: boolean;
 }
 
 export interface SessionMeta {
   ipAddress?: string | null;
   userAgent?: string | null;
+  authMethod?: "PASSWORD" | "OIDC";
+}
+
+/** SSO sessions rely on the identity provider for MFA. "false" is the break-glass switch. */
+export function requiresTotpSetup(user: { role: UserRole; totpEnabled: boolean }, authMethod: string): boolean {
+  if (process.env.REQUIRE_PRIVILEGED_2FA?.trim().toLowerCase() === "false") return false;
+  return (user.role === "ADMIN" || user.role === "SOC_ANALYST") && !user.totpEnabled && authMethod !== "OIDC";
 }
 
 /** Persists the token hash and returns the signed cookie value. */
@@ -40,6 +49,7 @@ export async function createSessionForUser(user: { id: string }, meta: SessionMe
       tokenHash: hashSessionToken(token),
       ipAddress: meta.ipAddress?.slice(0, 64) ?? null,
       userAgent: meta.userAgent?.slice(0, 256) ?? null,
+      authMethod: meta.authMethod ?? "PASSWORD",
       expiresAt: new Date(Date.now() + SESSION_TTL_SECONDS * 1000),
     },
   });
@@ -64,7 +74,8 @@ export async function getSessionUser(request?: Request): Promise<SessionUser | n
     return null;
   }
   const { id, username, email, name, role, totpEnabled } = session.user;
-  return { id, username, email, name, role, totpEnabled };
+  const mustEnableTotp = requiresTotpSetup(session.user, session.authMethod);
+  return { id, username, email, name, role, totpEnabled, ...(mustEnableTotp ? { mustEnableTotp } : {}) };
 }
 
 export async function revokeSession(request: Request): Promise<void> {

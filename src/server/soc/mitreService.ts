@@ -5,7 +5,8 @@ import { TARGET_PLATFORMS, type TargetPlatform } from "./rulePolicy";
 import { listSocRules, MITRE_TACTIC_ALIASES, MITRE_TACTIC_IDS, resolveMitreTacticId } from "./rulesService";
 
 const STIX_URL =
-  "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json";
+  process.env.MITRE_STIX_URL?.trim() ||
+  "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.2.json";
 const DEFAULT_ATTACK_VERSION = "v20.2";
 const CACHE_TTL_MS = 24 * 3600_000;
 const RETRY_AFTER_FAILURE_MS = 5 * 60_000;
@@ -154,6 +155,7 @@ export async function getMitreStats(timeRange: string) {
               should: [
                 { exists: { field: "rule.mitre.id" } },
                 { exists: { field: "threat.technique.id" } },
+                { exists: { field: "wazuh.rule.mitre.technique.id" } },
               ],
               minimum_should_match: 1,
             },
@@ -166,12 +168,16 @@ export async function getMitreStats(timeRange: string) {
       techniques: { terms: { field: "rule.mitre.id", size: 250 } },
       wcsTactics: { terms: { field: "threat.tactic.name", size: 25 } },
       wcsTechniques: { terms: { field: "threat.technique.id", size: 250 } },
+      ruleTactics: { terms: { field: "wazuh.rule.mitre.tactic.name", size: 25 } },
+      ruleTechniques: { terms: { field: "wazuh.rule.mitre.technique.id", size: 250 } },
+      ruleSubtechniques: { terms: { field: "wazuh.rule.mitre.subtechnique.id", size: 250 } },
     },
   });
   const tacticCounts = new Map<string, number>();
   for (const b of [
     ...(response.aggregations?.tactics?.buckets ?? []),
     ...(response.aggregations?.wcsTactics?.buckets ?? []),
+    ...(response.aggregations?.ruleTactics?.buckets ?? []),
   ]) {
     const rawName = String(b.key);
     const name = MITRE_TACTIC_ALIASES[rawName] ?? rawName;
@@ -181,6 +187,8 @@ export async function getMitreStats(timeRange: string) {
   for (const b of [
     ...(response.aggregations?.techniques?.buckets ?? []),
     ...(response.aggregations?.wcsTechniques?.buckets ?? []),
+    ...(response.aggregations?.ruleTechniques?.buckets ?? []),
+    ...(response.aggregations?.ruleSubtechniques?.buckets ?? []),
   ]) {
     const id = String(b.key);
     techniqueCounts.set(id, (techniqueCounts.get(id) ?? 0) + b.doc_count);

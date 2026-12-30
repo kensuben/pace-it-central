@@ -72,6 +72,14 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(login);
   }
 
+  // Only the overview page (which hosts the 2FA dialog) and the account endpoints stay reachable.
+  if (user.mustEnableTotp && pathname !== "/" && !pathname.startsWith("/api/auth/")) {
+    if (isApi || !SAFE_METHODS.has(request.method)) {
+      return errorResponse(403, "TOTP_SETUP_REQUIRED", "Enable two-factor authentication to continue.");
+    }
+    return NextResponse.redirect(new URL("/", request.url));
+  }
+
   if (!canAccess(user.role, request.method, pathname)) {
     if (isApi || !SAFE_METHODS.has(request.method)) {
       return errorResponse(403, "FORBIDDEN", "You do not have permission to perform this action.");

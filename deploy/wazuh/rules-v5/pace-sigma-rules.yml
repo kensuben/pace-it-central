@@ -1,78 +1,79 @@
-# PACE IT Central — Wazuh 5.0 Sigma-compatible detection rules.
-# Import into Wazuh 5.0 Ruleset Management (draft -> test -> custom).
-# Mirrors the legacy XML rules in infra/wazuh/soc-custom-rules.xml.
-
+# PACE IT Central — Wazuh 5.0 detection rules.
+# Create each rule in Ruleset Management (draft -> test -> custom), then add it to a detector:
+# a rule outside a detector never produces a finding. Wazuh replaces `id` with a new UUID;
+# copy that UUID into "Wazuh rule IDs" at /soc/rules.
+# Brute force is counted by src/server/soc/thresholdMonitorService.ts, not here.
 ---
-title: PACE SSH Brute-Force Attempt (SOC-BF-001)
+metadata:
+  title: PACE SSH logon failed (SOC-BF-001)
+  author: PACE IT Central
+  description: One failed logon. Context only; the threshold monitor decides whether it is an attack.
 id: 7a5f3c10-5001-4d0e-9b10-000000100300
-status: stable
-description: Detects repeated SSH authentication failures indicating a possible brute-force attempt.
-author: PACE IT Central
-level: high
-logsource:
-  category: authentication
-  service: sshd
-detection:
-  selection:
-    event.outcome: failure
-    event.action:
-      - authentication
-      - logon-failed
-  condition: selection
-tags:
-  - attack.credential_access
-  - attack.t1110
-  - pace.soc_bf_001
-
----
-title: PACE Direct Root Login (SOC-AL-001)
-id: 7a5f3c10-5001-4d0e-9b10-000000100401
-status: stable
-description: Detects a session opened directly as root. Confirm the login was authorized.
-author: PACE IT Central
-level: critical
+status: test
+level: informational
+enabled: true
+tags: [pace.soc_bf_001]
 logsource:
   category: authentication
   product: linux
 detection:
   selection:
+    event.category: authentication
+    event.outcome: failure
+  condition: selection
+falsepositives: [Mistyped password]
+---
+metadata:
+  title: PACE direct root logon (SOC-AL-001)
+  author: PACE IT Central
+  description: A session opened directly as root. Confirm that the logon was authorised.
+id: 7a5f3c10-5001-4d0e-9b10-000000100401
+status: test
+level: high
+enabled: true
+tags: [pace.soc_al_001]
+logsource:
+  category: authentication
+  product: linux
+detection:
+  selection:
+    event.category: authentication
     event.outcome: success
     user.name: root
   condition: selection
-tags:
-  - attack.privilege_escalation
-  - attack.defense_evasion
-  - attack.t1078.003
-  - pace.soc_al_001
-
+falsepositives: [Console maintenance, Approved break-glass access]
+mitre:
+  tactic: {id: [TA0004], name: [Privilege Escalation]}
+  technique: {id: [T1078], name: [Valid Accounts]}
+  subtechnique: {id: [T1078.003], name: [Local Accounts]}
 ---
-title: PACE Account Database Modified (SOC-FIM-001)
+metadata:
+  title: PACE account database modified (SOC-FIM-001)
+  author: PACE IT Central
+  description: /etc/passwd or /etc/shadow changed. A password change is normal, so no ATT&CK technique is claimed.
 id: 7a5f3c10-5001-4d0e-9b10-000000100500
-status: stable
-description: Detects modification of /etc/passwd or /etc/shadow. Compare against approved change requests.
-author: PACE IT Central
-level: critical
+status: test
+level: medium
+enabled: true
+tags: [pace.soc_fim_001]
 logsource:
   category: file_change
   product: linux
 detection:
   selection:
-    file.path:
-      - /etc/passwd
-      - /etc/shadow
+    file.path: [/etc/passwd, /etc/shadow]
   condition: selection
-tags:
-  - attack.persistence
-  - attack.t1098
-  - pace.soc_fim_001
-
+falsepositives: [Password change, Package installation]
 ---
-title: PACE Sudoers Modified (SOC-PE-001)
+metadata:
+  title: PACE sudoers modified (SOC-PE-001)
+  author: PACE IT Central
+  description: /etc/sudoers or a file in /etc/sudoers.d changed. Compare with the approved change.
 id: 7a5f3c10-5001-4d0e-9b10-000000100502
-status: stable
-description: Detects modification of /etc/sudoers or drop-in sudoers policy files.
-author: PACE IT Central
-level: critical
+status: test
+level: high
+enabled: true
+tags: [pace.soc_pe_001]
 logsource:
   category: file_change
   product: linux
@@ -80,7 +81,8 @@ detection:
   selection:
     file.path|startswith: /etc/sudoers
   condition: selection
-tags:
-  - attack.privilege_escalation
-  - attack.t1548.003
-  - pace.soc_pe_001
+falsepositives: [Configuration management]
+mitre:
+  tactic: {id: [TA0004], name: [Privilege Escalation]}
+  technique: {id: [T1548], name: [Abuse Elevation Control Mechanism]}
+  subtechnique: {id: [T1548.003], name: [Sudo and Sudo Caching]}

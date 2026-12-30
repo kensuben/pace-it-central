@@ -99,25 +99,26 @@ describe("bundled Wazuh deployment stack", () => {
     expect(script).toContain('chown "${host_root_uid}:${host_root_gid}"');
   });
 
-  it("configures Wazuh 5.0 ISM retention policy with --apply-retention flag", () => {
+  it("keeps Wazuh's 90-day findings policy and verifies it with --apply-retention", () => {
     const script = readRepo("deploy/scripts/deploy-wazuh.sh");
-    expect(script).toContain('policy_id="pace-alerts-retention"');
+    expect(script).toContain('old_policy="pace-alerts-retention"');
+    expect(script).toContain("stream-findings-policy");
     expect(script).toContain("--apply-retention");
-    expect(script).toContain("WAZUH_RETENTION_DAYS");
-    expect(script).toContain("wazuh-events-v5-*");
-    expect(script).toContain("wazuh-findings-v5-*");
-    expect(script).toContain("/_plugins/_ism/policies/");
-    expect(script).toContain("/_plugins/_ism/add/");
+    expect(script).toContain("/_plugins/_ism/change_policy/");
+    expect(script).toContain("/_plugins/_ism/explain/");
+    expect(script).not.toContain("WAZUH_RETENTION_DAYS");
   });
 
   it("ships Wazuh 5.0 Sigma YAML custom detection rules", () => {
     const sigma = readRepo("deploy/wazuh/rules-v5/pace-sigma-rules.yml");
-    expect(sigma).toContain("attack.t1110");
-    expect(sigma).toContain("attack.t1078.003");
-    expect(sigma).toContain("attack.t1098");
-    expect(sigma).toContain("attack.t1548.003");
-    expect(sigma).toContain("level: high");
-    expect(sigma).toContain("level: critical");
+    const rules = sigma.split(/^---$/m).slice(1);
+    expect(rules).toHaveLength(4);
+    for (const rule of rules) for (const key of ["metadata:", "id:", "status:", "level:", "logsource:", "detection:"]) {
+      expect(rule).toMatch(new RegExp(`^${key}`, "m"));
+    }
+    expect(sigma).toContain("T1078.003");
+    expect(sigma).toContain("T1548.003");
+    expect(rules[0]).toContain("level: informational");
   });
 
   it("ships hardened production backup and restore scripts with SHA256 verification and no eval", () => {

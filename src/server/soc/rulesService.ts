@@ -35,6 +35,11 @@ export const MITRE_TACTIC_ALIASES: Readonly<Record<string, string>> = {
   "Defense Evasion": "Stealth",
 };
 
+/** Retired by ATT&CK v19 (split into Stealth and Defense Impairment); kept to label older findings. */
+export const LEGACY_TACTIC_IDS: Readonly<Record<string, string>> = {
+  "Defense Evasion": "TA0005",
+};
+
 export function resolveMitreTacticId(name: string | null | undefined): string | null {
   if (!name) return null;
   if (MITRE_TACTIC_IDS[name]) return MITRE_TACTIC_IDS[name];

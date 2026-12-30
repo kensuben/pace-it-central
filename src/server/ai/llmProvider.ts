@@ -5,6 +5,7 @@ import { isSafeAdminServiceUrl } from "../../lib/security";
 import { decryptSecret } from "../crypto";
 import { getPrismaClient } from "../db/client";
 
+import { createRedactor } from "./redact";
 import { LLM_PROVIDERS, type LlmConfig, type LlmProviderType } from "./types";
 
 export type LlmErrorCode = "LLM_NOT_CONFIGURED" | "LLM_REQUEST_FAILED" | "LLM_INVALID_OUTPUT";
@@ -41,6 +42,12 @@ export function resolveModel(provider: LlmProviderType, model?: string): string 
 
 function env(name: string): string | undefined {
   return process.env[name]?.trim() || undefined;
+}
+
+/** Local models without a GPU need far longer than a hosted API. Clamped to 10s-300s. */
+export function localTimeoutMs(): number {
+  const parsed = Number(env("LLM_LOCAL_TIMEOUT_MS"));
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(300_000, Math.max(10_000, parsed)) : 45_000;
 }
 
 function openAiBaseFromOllama(url: string): string {
@@ -166,7 +173,7 @@ async function callProvider(config: LlmConfig, system: string, prompt: string, m
         { role: "user", content: prompt },
       ],
     },
-    45_000,
+    localTimeoutMs(),
   )) as { choices?: { message?: { content?: string } }[] };
   return body.choices?.[0]?.message?.content ?? "";
 }
@@ -208,8 +215,8 @@ export async function generateJsonWithLlm<T>(prompt: string, schema: z.ZodType<T
   return { data: parsed.data, provider: config.provider, model: config.model };
 }
 
-/** Frames attacker-controllable data so it cannot close its own delimiter. */
+/** Redacts, then frames attacker-controllable data so it cannot close its own delimiter. */
 export function wrapUntrusted(value: unknown): string {
-  const body = (JSON.stringify(value) ?? "null").replace(/</g, "\\u003c");
+  const body = (JSON.stringify(createRedactor().value(value)) ?? "null").replace(/</g, "\\u003c");
   return `<untrusted_security_data>\n${body}\n</untrusted_security_data>`;
 }

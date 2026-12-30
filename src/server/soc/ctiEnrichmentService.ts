@@ -86,6 +86,32 @@ export async function lookupFirstEpss(
   }
 }
 
+/** EPSS for many CVEs in batches. Missing entries mean "unknown", never zero. */
+export async function lookupFirstEpssBatch(
+  cveIds: readonly string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<Map<string, number>> {
+  const scores = new Map<string, number>();
+  const ids = [...new Set(cveIds.map((id) => id.toUpperCase()))].filter((id) => CVE_REGEX.test(id));
+  for (let i = 0; i < ids.length; i += 100) {
+    try {
+      const response = await fetchFn(`${FIRST_EPSS_URL}?cve=${ids.slice(i, i + 100).join(",")}&limit=100`, {
+        signal: AbortSignal.timeout(10_000),
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) continue;
+      const body = (await response.json()) as { data?: Array<{ cve?: string; epss?: string }> };
+      for (const { cve, epss } of body.data ?? []) {
+        const score = Number.parseFloat(epss ?? "");
+        if (cve && score >= 0 && score <= 1) scores.set(cve.toUpperCase(), score);
+      }
+    } catch {
+      // Keep the batches that worked; the next run retries the rest.
+    }
+  }
+  return scores;
+}
+
 export async function enrichCveContext(
   cveId: string,
   agentId?: string | null,

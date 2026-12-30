@@ -5,6 +5,7 @@ import { getPrismaClient } from "../db/client";
 import { AppError } from "../errors";
 
 import { executeApprovedAction } from "./activeResponseService";
+import { computeReviewDueAt } from "./riskPolicyEngine";
 import { createCaseTicket } from "./vigilEngine";
 
 type Db = Prisma.TransactionClient;
@@ -50,6 +51,12 @@ export const updateCaseSchema = z
     status: z.enum(["OPEN", "INVESTIGATING", "CONTAINED", "RESOLVED", "CLOSED"]).optional(),
     assignedToId: id.nullable().optional(),
     note: z.string().trim().min(1).max(4000).optional(),
+    /** Human decision on priority, e.g. confirming a P1 the AI only suggested. */
+    priority: z.enum(["P1", "P2", "P3", "P4"]).optional(),
+  })
+  .refine((value) => value.priority === undefined || value.note !== undefined, {
+    message: "Changing the priority requires a note with the reason.",
+    path: ["note"],
   })
   .refine((value) => Object.values(value).some((item) => item !== undefined), "Nothing to update.");
 
@@ -417,7 +424,7 @@ async function applyStatus(db: Db, caseId: string, from: SocCaseStatus, to: SocC
 }
 
 export async function updateCase(caseId: string, body: unknown, actor: Actor) {
-  const { status, assignedToId, note } = parseInput(updateCaseSchema, body);
+  const { status, assignedToId, note, priority } = parseInput(updateCaseSchema, body);
   await getPrismaClient().$transaction(async (db) => {
     const current = await db.socCase.findUnique({ where: { id: caseId } });
     if (!current) throw new AppError("NOT_FOUND", "Case not found.", 404);
@@ -435,50 +442,94 @@ export async function updateCase(caseId: string, body: unknown, actor: Actor) {
     if (status || assignedToId !== undefined) {
       await audit(db, actor, "SOC_CASE_UPDATED", "SocCase", caseId, { from: current.status, status, assignedToId });
     }
+    if (priority) {
+      const now = new Date();
+      const assessment = (current.assessmentJson ?? {}) as Record<string, unknown>;
+      await db.socCase.update({
+        where: { id: caseId },
+        data: {
+          priority,
+          reviewDueAt: computeReviewDueAt(priority, now),
+          assessmentJson: {
+            ...assessment,
+            priorityOverride: { from: current.priority, to: priority, by: actor.username, at: now.toISOString() },
+          } as Prisma.InputJsonValue,
+        },
+      });
+      await audit(db, actor, "SOC_CASE_PRIORITY_CHANGED", "SocCase", caseId, { from: current.priority, to: priority, note });
+    }
     if (note) await audit(db, actor, "SOC_CASE_NOTE", "SocCase", caseId, { note });
   });
   return getCase(caseId);
 }
 
+const isExternalAction = (actionType: string) => actionType === "RESTART_AGENT" || actionType === "BLOCK_IP";
+
+interface ApprovalResult {
+  status: string;
+  executed: boolean;
+  message: string;
+  ticketId?: string;
+}
+
+/**
+ * Three steps, so that no network call runs inside a database transaction. If the process dies
+ * after dispatch, the action stays APPROVED/DISPATCHING for a person to check; it never returns
+ * to PENDING, so it cannot run twice.
+ */
 export async function decideApproval(approvalId: string, body: unknown, actor: Actor) {
   const { decision, note } = parseInput(decisionSchema, body);
-  return getPrismaClient().$transaction(async (db) => {
+  const prisma = getPrismaClient();
+  const status = decision === "APPROVE" ? ("APPROVED" as const) : ("REJECTED" as const);
+
+  const { approval, internal } = await prisma.$transaction(async (db) => {
     const approval = await db.socApprovalAction.findUnique({ where: { id: approvalId }, include: { case: true } });
     if (!approval) throw new AppError("NOT_FOUND", "Approval not found.", 404);
+    const dispatching = status === "APPROVED" && isExternalAction(approval.actionType);
 
-    const status = decision === "APPROVE" ? ("APPROVED" as const) : ("REJECTED" as const);
     // Conditional update so two analysts cannot both decide (and execute) it.
     const claimed = await db.socApprovalAction.updateMany({
       where: { id: approvalId, status: "PENDING" },
-      data: { status, decidedById: actor.id, decisionNote: note ?? null, decidedAt: new Date() },
+      data: {
+        status,
+        decidedById: actor.id,
+        decisionNote: note ?? null,
+        decidedAt: new Date(),
+        ...(dispatching
+          ? { executionResult: { status: "DISPATCHING", executed: false, message: "Sent; result not recorded yet." } }
+          : {}),
+      },
     });
     if (claimed.count === 0) {
       throw new AppError("ALREADY_DECIDED", "This action has already been decided or has expired.", 409);
     }
 
-    let result: { status: string; executed: boolean; message: string; ticketId?: string };
+    let internal: ApprovalResult | null = null;
     if (status === "REJECTED") {
-      result = { status: "REJECTED", executed: false, message: "Rejected; no action was taken." };
+      internal = { status: "REJECTED", executed: false, message: "Rejected; no action was taken." };
     } else if (approval.actionType === "CLOSE_CASE") {
       await applyStatus(db, approval.caseId, approval.case.status, "CLOSED");
-      result = { status: "EXECUTED", executed: true, message: "The case was closed." };
+      internal = { status: "EXECUTED", executed: true, message: "The case was closed." };
     } else if (approval.actionType === "CREATE_TICKET") {
       const ticketId = await createCaseTicket(db, approval.case, actor.id);
-      result = { status: "EXECUTED", executed: true, message: "A ticket is linked to the case.", ticketId };
-    } else if (approval.actionType === "RESTART_AGENT" || approval.actionType === "BLOCK_IP") {
-      result = await executeApprovedAction(approval);
-    } else {
-      result = {
+      internal = { status: "EXECUTED", executed: true, message: "A ticket is linked to the case.", ticketId };
+    } else if (!dispatching) {
+      internal = {
         status: "QUEUED_MANUAL",
         executed: false,
         message:
           "Approved and recorded. No automated executor is connected, so nothing was sent to Wazuh or any device; perform this action manually.",
       };
     }
+    return { approval, internal };
+  });
 
+  const result: ApprovalResult = internal ?? (await executeApprovedAction(approval));
+
+  await prisma.$transaction(async (db) => {
     await db.socApprovalAction.update({
       where: { id: approvalId },
-      data: { executionResult: result, executedAt: result.executed ? new Date() : null },
+      data: { executionResult: { ...result }, executedAt: result.executed ? new Date() : null },
     });
 
     // Once nothing is waiting on a human, the case and its alerts go back to normal work.
@@ -499,6 +550,6 @@ export async function decideApproval(approvalId: string, body: unknown, actor: A
       note,
       result,
     });
-    return { id: approvalId, caseId: approval.caseId, status, executionResult: result };
   });
+  return { id: approvalId, caseId: approval.caseId, status, executionResult: result };
 }

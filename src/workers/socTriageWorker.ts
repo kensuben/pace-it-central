@@ -2,7 +2,9 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { getPrismaClient } from "@/server/db/client";
 import { getAlertSourceAdapter } from "@/server/soc/alertSources";
+import { rescanOpenVulnerabilityCases } from "@/server/soc/ctiRescanService";
 import { checkStaleHostMetrics } from "@/server/soc/hostHealthAlertService";
+import { runThresholdMonitors } from "@/server/soc/thresholdMonitorService";
 import { ingestAlerts, pruneOldNoiseAlerts, releaseStaleClaims, triageAlert } from "@/server/soc/vigilEngine";
 import { mapWithConcurrency } from "@/server/soc/wazuhClient";
 
@@ -21,8 +23,12 @@ const CONCURRENCY = parseClampedInt(process.env.SOC_TRIAGE_CONCURRENCY, 4, 1, 10
 const RETENTION_DAYS = parseClampedInt(process.env.SOC_ALERT_RETENTION_DAYS, 30, 0, 3650);
 const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const HEALTH_CHECK_INTERVAL_MS = 60_000;
+const THRESHOLD_INTERVAL_MS = 60_000;
+const CTI_RESCAN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let lastPrunedAt = 0;
+let lastThresholdAt = 0;
+let lastCtiRescanAt = 0;
 let lastHealthCheckAt = 0;
 
 async function pollSources() {
@@ -40,6 +46,14 @@ async function pollSources() {
       }
       inserted += (await ingestAlerts(result.alerts, source.id)).inserted;
       await prisma.alertSource.update({ where: { id: source.id }, data: { lastPolledAt: result.resumeFrom } });
+      if (source.type === "WAZUH" && Date.now() - lastThresholdAt >= THRESHOLD_INTERVAL_MS) {
+        lastThresholdAt = Date.now();
+        try {
+          inserted += (await ingestAlerts(await runThresholdMonitors(), source.id)).inserted;
+        } catch (thresholdError) {
+          console.error(`SOC threshold monitor for ${source.key} failed`, thresholdError);
+        }
+      }
     } catch (error) {
       console.error(`SOC source ${source.key} failed`, error);
     }
@@ -81,6 +95,17 @@ async function tick() {
       await checkStaleHostMetrics();
     } catch (error) {
       console.error("SOC host health check failed", error);
+    }
+  }
+  if (Date.now() - lastCtiRescanAt >= CTI_RESCAN_INTERVAL_MS) {
+    try {
+      const rescan = await rescanOpenVulnerabilityCases();
+      // Feed down: try again in 15 minutes rather than in 6 hours.
+      lastCtiRescanAt = rescan.feedAvailable ? Date.now() : Date.now() - CTI_RESCAN_INTERVAL_MS + 15 * 60_000;
+      if (rescan.escalated) console.log(`SOC CTI rescan: cases=${rescan.cases} escalated=${rescan.escalated}`);
+    } catch (error) {
+      lastCtiRescanAt = Date.now() - CTI_RESCAN_INTERVAL_MS + 15 * 60_000;
+      console.error("SOC CTI rescan failed", error);
     }
   }
   if (inserted || triaged || failed || released || pruned) {

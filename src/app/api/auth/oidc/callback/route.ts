@@ -147,6 +147,7 @@ export async function GET(request: Request) {
     const sessionCookie = await createSessionForUser(user, {
       ipAddress,
       userAgent: request.headers.get("user-agent"),
+      authMethod: "OIDC",
     });
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     await recordAuthEvent("LOGIN_SSO", user.id, user.username);

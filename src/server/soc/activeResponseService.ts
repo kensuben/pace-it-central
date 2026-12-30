@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 
 import { isValidAgentId } from "@/lib/security";
 
@@ -10,24 +10,47 @@ export interface ActiveResponseExecutionResult {
   message: string;
 }
 
-const DEFAULT_PROTECTED_IPS = new Set([
-  "127.0.0.1",
-  "::1",
-  "192.168.250.20",
-  "192.168.1.1",
-  "192.168.250.1",
-  "10.0.0.1",
-]);
+const DEFAULT_PROTECTED = ["127.0.0.0/8", "::1", "192.168.250.20", "192.168.1.1", "192.168.250.1", "10.0.0.1"];
 
-/** Protects loopback, management server, common RFC1918 `.1` gateways, and admin allowlist entries. */
+/** "::ffff:192.0.2.1" is the same host as "192.0.2.1". */
+function normalizeIp(value: string): string {
+  const ip = value.trim().toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip)?.[1];
+  if (mapped) return mapped;
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (!hex) return ip;
+  const [hi, lo] = [Number.parseInt(hex[1]!, 16), Number.parseInt(hex[2]!, 16)];
+  return [hi >> 8, hi & 255, lo >> 8, lo & 255].join(".");
+}
+
+/** An address or CIDR range, e.g. "192.168.250.0/24" or "2001:db8::/32". */
+export function isIpOrCidr(value: string): boolean {
+  const [address = "", prefix, ...rest] = value.trim().split("/");
+  const family = isIP(address);
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return /^\d{1,3}$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 6 ? 128 : 32);
+}
+
+/**
+ * Protects loopback, the management server, common `.1` gateways and admin entries.
+ * Anything that is not a valid IP, or an allowlist that cannot be read, counts as protected.
+ */
 export function isProtectedTarget(target: string, allowlist: readonly string[] = []): boolean {
-  const normalized = target.trim().toLowerCase();
-  if (!normalized) return true;
-  if (DEFAULT_PROTECTED_IPS.has(normalized)) return true;
-  if (normalized.startsWith("127.") || normalized === "localhost") return true;
-  if (/^(10|192\.168)\.\d{1,3}\.\d{1,3}\.1$/.test(normalized)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.1$/.test(normalized)) return true;
-  return allowlist.some((entry) => entry.trim().toLowerCase() === normalized);
+  const ip = normalizeIp(target);
+  const family = isIP(ip);
+  if (family === 0) return true;
+  if (/^(10|192\.168)\.\d{1,3}\.\d{1,3}\.1$/.test(ip)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.1$/.test(ip)) return true;
+  const list = new BlockList();
+  for (const entry of [...DEFAULT_PROTECTED, ...allowlist]) {
+    if (!isIpOrCidr(entry)) return true;
+    const [address, prefix] = entry.trim().split("/") as [string, string | undefined];
+    const type = isIP(address) === 6 ? "ipv6" : "ipv4";
+    if (prefix === undefined) list.addAddress(normalizeIp(address), isIP(normalizeIp(address)) === 6 ? "ipv6" : "ipv4");
+    else list.addSubnet(address, Number(prefix), type);
+  }
+  return list.check(ip, family === 6 ? "ipv6" : "ipv4");
 }
 
 export interface ApprovedActionInput {
@@ -130,25 +153,10 @@ export async function executeApprovedAction(
     };
   }
 
-  try {
-    await fetchImpl(`/active-response?agents_list=${encodeURIComponent(agentId)}`, {
-      method: "PUT",
-      body: {
-        command: "firewall-drop",
-        arguments: [targetIp],
-        alert: { data: { srcip: targetIp } },
-      },
-    });
-    return {
-      status: "EXECUTED",
-      executed: true,
-      message: `Active Response firewall-drop for ${targetIp} dispatched to agent #${agentId}.`,
-    };
-  } catch (error) {
-    return {
-      status: "FAILED",
-      executed: false,
-      message: `Failed to dispatch firewall-drop to Wazuh: ${error instanceof Error ? error.message : "unknown error"}.`,
-    };
-  }
+  // Wazuh 5.0 removed PUT /active-response: responses now start from an Active Response monitor in the Indexer.
+  return {
+    status: "QUEUED_MANUAL",
+    executed: false,
+    message: `Approved, not executed: Wazuh 5.0 has no API to block ${targetIp}. Block it on the firewall and record the change.`,
+  };
 }

@@ -338,7 +338,7 @@ function ThresholdsForm({ data, reload }: FormProps) {
       <Field label="Create tickets automatically for"><Select {...form.text("autoTicketSeverity")} options={[{ value: "CRITICAL", label: "Critical only" }, { value: "HIGH", label: "High and critical" }, { value: "NONE", label: "Never" }]} /></Field>
       <Field label="SOC Investigation V2"><Select {...form.text("investigationV2Mode")} options={[{ value: "enforce", label: "Enforce (V2 priorities)" }, { value: "shadow", label: "Shadow (record only)" }, { value: "off", label: "Off (legacy)" }]} /></Field>
       <Field label="Active Response Mode"><Select {...form.text("activeResponseMode")} options={[{ value: "dry_run", label: "Dry-run (manual execution only)" }, { value: "live", label: "Live (dispatch approved BLOCK_IP / RESTART_AGENT)" }]} /></Field>
-      <Field label="Active Response Allowlist (IPs, comma-separated)"><input {...form.text("activeResponseAllowlist")} placeholder="e.g. 192.168.250.10, 192.168.250.20" /></Field>
+      <Field label="Active Response Allowlist (IPs or CIDR, comma-separated)"><input {...form.text("activeResponseAllowlist")} placeholder="e.g. 192.168.250.10, 192.168.250.0/24" /></Field>
     </SectionForm>
   );
 }

@@ -875,6 +875,23 @@ function CaseControls({
         >
           Add note
         </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {(["P1", "P2", "P3", "P4"] as const)
+            .filter((priority) => priority !== item.priority)
+            .map((priority) => (
+              <Button
+                disabled={busy || !note.trim()}
+                key={priority}
+                onClick={() => void update({ priority, note })}
+                size="sm"
+                title="Write the reason in the note first"
+                type="button"
+                variant="outline"
+              >
+                Set {priority}
+              </Button>
+            ))}
+        </div>
       </div>
     </Panel>
   );

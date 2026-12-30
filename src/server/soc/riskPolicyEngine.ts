@@ -19,6 +19,7 @@ export type AssetLinkStatus =
 
 export type AssetLinkReason =
   | "VERIFIED_DEVICE_LINK"
+  | "WEAK_MATCH_UNCONFIRMED"
   | "MISSING_AGENT_ID"
   | "NO_CMDB_MAPPING"
   | "AMBIGUOUS_CANDIDATE"
@@ -126,7 +127,10 @@ export interface SecurityEventRiskInput {
   ruleLevel?: number;
   assetLinkStatus: AssetLinkStatus;
   businessTier?: BusinessTier;
+  /** Only verified evidence or a human may set this; never a model verdict. */
   credibleCompromise?: boolean;
+  /** The model suspects a compromise: asks a human to confirm P1, does not set P1. */
+  aiSuspectedCompromise?: boolean;
   hostileVerdict?: boolean;
   controlsEffective?: boolean;
   validatedBenign?: boolean;
@@ -530,6 +534,11 @@ export function evaluateSecurityEventRisk(input: SecurityEventRiskInput): RiskAs
     decision = "ESCALATE";
     reasonCodes.push("CREDIBLE_COMPROMISE_INDICATOR");
     nextActions.push("Escalate immediately to SOC Analyst / IT Manager for incident containment review.");
+  } else if (input.aiSuspectedCompromise) {
+    priority = "P2";
+    decision = "ESCALATE";
+    reasonCodes.push("AI_SUGGESTS_P1_CONFIRMATION");
+    nextActions.push("AI suspects a compromise: confirm or reject P1 within 60 minutes.");
   } else if (highSource || (input.hostileVerdict && (input.businessTier === "TIER_0" || input.businessTier === "PRODUCTION"))) {
     priority = "P2";
     decision = "NEEDS_REVIEW";
@@ -590,6 +599,7 @@ export function evaluateSecurityEventRisk(input: SecurityEventRiskInput): RiskAs
     nextActions: [...new Set(nextActions)],
     readOnlyChecks: [],
     explanationVi,
-    reviewDueAt: computeReviewDueAt(priority, now).toISOString(),
+    // An unconfirmed P1 suggestion keeps the P1 review clock.
+    reviewDueAt: computeReviewDueAt(input.aiSuspectedCompromise ? "P1" : priority, now).toISOString(),
   };
 }

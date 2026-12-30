@@ -13,7 +13,13 @@ import { severityFromLevel, type AlertFetchResult, type AlertSourceAdapter, type
 const PAGE_SIZE = 500;
 const MAX_PAGES = 10;
 /** Re-read a little history so late-indexed documents are not missed; ingestion dedupes. */
-const INDEX_LAG_MS = 2 * 60 * 1000;
+const DEFAULT_INDEX_LAG_MIN = 15;
+
+function indexLagMs(): number {
+  const parsed = Number(process.env.SOC_INDEX_LAG_MIN?.trim() || DEFAULT_INDEX_LAG_MIN);
+  const minutes = Number.isFinite(parsed) ? Math.min(120, Math.max(2, parsed)) : DEFAULT_INDEX_LAG_MIN;
+  return minutes * 60_000;
+}
 export const DEFAULT_MIN_LEVEL = 5;
 export const DEFAULT_EXCLUDED_RULE_IDS = ["100010"];
 
@@ -194,7 +200,16 @@ export function normalizeWazuhHit(hit: unknown): NormalizedAlert | null {
   const rawAgentId = str(wcsAgent.id, agent.id);
   const hostIp = Array.isArray(wcsHost.ip) ? str(wcsHost.ip[0]) : str(wcsHost.ip);
   const groups = [...new Set([...strings(wcsRule.groups), ...strings(rule.groups), ...strings(wcsEvent.category)])];
-  const mitreIds = [...new Set([...strings(record(wcsThreat.technique).id), ...strings(record(rule.mitre).id)])];
+  // Wazuh 5.0 findings carry the rule mapping under wazuh.rule.mitre; threat.* comes from the event itself.
+  const wcsMitre = record(wcsRule.mitre);
+  const mitreIds = [
+    ...new Set([
+      ...strings(record(wcsMitre.subtechnique).id),
+      ...strings(record(wcsMitre.technique).id),
+      ...strings(record(wcsThreat.technique).id),
+      ...strings(record(rule.mitre).id),
+    ]),
+  ];
   const description =
     str(wcsRule.title, wcsRule.description, rule.description, vuln.description, source.message) ??
     "No description";
@@ -309,7 +324,7 @@ export function createWazuhAdapter(
 
         const last = alerts.at(-1)?.occurredAt;
         const resumeFrom =
-          truncated && last ? last : new Date(Math.max(since.getTime(), startedAt - INDEX_LAG_MS));
+          truncated && last ? last : new Date(Math.max(since.getTime(), startedAt - indexLagMs()));
         return { available: true, alerts, resumeFrom };
       } catch (error) {
         return unavailable(error instanceof Error ? error.message : "Wazuh Indexer request failed.");

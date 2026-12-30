@@ -48,6 +48,16 @@ describe("proxy", () => {
     expect(page.headers.get("location")).toBe("http://app.test/login?redirect=%2Fracks%3Ftab%3D1");
   });
 
+  it("limits privileged accounts without 2FA to the setup flow", async () => {
+    getSessionUser.mockResolvedValue({ id: "u", role: "ADMIN", mustEnableTotp: true });
+    expect((await call("/api/soc/cases")).status).toBe(403);
+    expect((await call("/soc")).headers.get("location")).toBe("http://app.test/");
+    expect((await call("/")).headers.get("x-middleware-next")).toBe("1");
+    expect((await call("/api/auth/totp", { method: "POST" })).headers.get("x-middleware-next")).toBe("1");
+    getSessionUser.mockResolvedValue({ id: "u", role: "ADMIN" });
+    expect((await call("/api/soc/cases")).headers.get("x-middleware-next")).toBe("1");
+  });
+
   it("leaves public and collector paths open", async () => {
     for (const path of ["/login", "/api/health/ready", "/favicon.ico"]) {
       expect((await call(path)).headers.get("x-middleware-next")).toBe("1");

@@ -1357,9 +1357,10 @@ model UserSession {
   id        String    @id @default(cuid())
   userId    String
   tokenHash String    @unique
-  ipAddress String?
-  userAgent String?
-  expiresAt DateTime
+  ipAddress  String?
+  userAgent  String?
+  authMethod String    @default("PASSWORD") // PASSWORD | OIDC
+  expiresAt  DateTime
   revokedAt DateTime?
   createdAt DateTime  @default(now())
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1726,6 +1727,24 @@ model Person {
   @@index([externalSource, externalId])
 }
 
+/// Reachability of the asset, used by the SOC risk policy (dimension E).
+enum AssetExposure {
+  INTERNET_REACHABLE
+  INTERNAL_REACHABLE
+  LOCAL_PREREQ
+  CONSTRAINED_VERIFIED
+  UNKNOWN
+}
+
+/// Business criticality, used by the SOC risk policy (dimension B).
+enum AssetBusinessTier {
+  TIER_0
+  PRODUCTION
+  STANDARD
+  LAB
+  UNKNOWN
+}
+
 model AssetProfile {
   id               String             @id @default(cuid())
   assetTag         String             @unique
@@ -1743,6 +1762,8 @@ model AssetProfile {
   warrantyExpiry   DateTime?
   purchaseCostVnd  Float?
   notes            String?
+  exposure         AssetExposure      @default(UNKNOWN)
+  businessTier     AssetBusinessTier  @default(UNKNOWN)
   externalSource   ExternalItamSource @default(NATIVE)
   externalId       String?
   lastSyncedAt     DateTime?

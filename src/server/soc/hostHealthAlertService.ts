@@ -144,25 +144,22 @@ export async function checkStaleHostMetrics(
   try {
     const offlineMinutes = readPositiveNumber("SOC_HOST_OFFLINE_MIN", 5, 1440);
     const offlineMs = offlineMinutes * 60_000;
-    const since = new Date(now.getTime() - DAY_MS);
+    const since = new Date(now.getTime() - 2 * DAY_MS); // Full metrics retention (48h).
 
-    const rows = await getPrismaClient().socAgentMetric.findMany({
+    // Aggregated in PostgreSQL: a row limit would hide silent hosts behind the chatty ones.
+    const rows = await getPrismaClient().socAgentMetric.groupBy({
+      by: ["agentId"],
       where: { sampledAt: { gte: since } },
-      orderBy: { sampledAt: "desc" },
-      take: 500,
+      _max: { sampledAt: true, agentName: true, hostname: true },
     });
 
-    const latestByAgent = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) {
-      if (!latestByAgent.has(row.agentId)) latestByAgent.set(row.agentId, row);
-    }
-
     let alerted = 0;
-    for (const row of latestByAgent.values()) {
+    for (const { agentId, _max: row } of rows) {
+      if (!row.sampledAt) continue;
       const ageMs = now.getTime() - row.sampledAt.getTime();
       if (ageMs < offlineMs) continue;
       const silentMin = Math.round(ageMs / 60_000);
-      const target = row.agentName || row.hostname || `agent-${row.agentId}`;
+      const target = row.agentName || row.hostname || `agent-${agentId}`;
       alerted += 1;
       try {
         await notifyAlert({
@@ -177,8 +174,10 @@ export async function checkStaleHostMetrics(
       }
     }
 
-    return { checked: latestByAgent.size, alerted };
-  } catch {
+    return { checked: rows.length, alerted };
+  } catch (error) {
+    // Never fail silently: this is the check that notices missing telemetry.
+    console.error("Stale host metrics check failed", error);
     return { checked: 0, alerted: 0 };
   }
 }

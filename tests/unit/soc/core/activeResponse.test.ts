@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { executeApprovedAction, isProtectedTarget } from "@/server/soc/activeResponseService";
+import { executeApprovedAction, isIpOrCidr, isProtectedTarget } from "@/server/soc/activeResponseService";
 
 const loadIntegrationMock = vi.hoisted(() => vi.fn());
 const wazuhFetchMock = vi.hoisted(() => vi.fn());
@@ -79,14 +79,19 @@ describe("activeResponseService", () => {
       { actionType: "BLOCK_IP", targetLabel: "198.51.100.44", payloadJson: { agentId: "002", srcIp: "198.51.100.44" } },
       { mode: "live", fetchFn: wazuhFetchMock },
     );
-    expect(blocked).toMatchObject({ status: "EXECUTED", executed: true });
-    expect(wazuhFetchMock).toHaveBeenCalledWith("/active-response?agents_list=002", {
-      method: "PUT",
-      body: {
-        command: "firewall-drop",
-        arguments: ["198.51.100.44"],
-        alert: { data: { srcip: "198.51.100.44" } },
-      },
-    });
+    // Wazuh 5.0 removed PUT /active-response, so nothing may be sent and nothing may claim success.
+    expect(blocked).toMatchObject({ status: "QUEUED_MANUAL", executed: false });
+    expect(wazuhFetchMock).not.toHaveBeenCalled();
+  });
+
+  it("protects CIDR ranges, IPv4-mapped IPv6 and fails safe on a bad entry", () => {
+    expect(isProtectedTarget("192.168.250.77", ["192.168.250.0/24"])).toBe(true);
+    expect(isProtectedTarget("192.168.251.77", ["192.168.250.0/24"])).toBe(false);
+    expect(isProtectedTarget("::ffff:192.168.250.20")).toBe(true);
+    expect(isProtectedTarget("::ffff:c0a8:fa14")).toBe(true);
+    expect(isProtectedTarget("2001:db8::5", ["2001:db8::/32"])).toBe(true);
+    expect(isProtectedTarget("203.0.113.5", ["not-an-ip"])).toBe(true);
+    expect(isIpOrCidr("10.0.0.0/33")).toBe(false);
+    expect(isIpOrCidr("0.0.0.0/0")).toBe(false);
   });
 });

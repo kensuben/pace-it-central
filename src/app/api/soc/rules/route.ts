@@ -38,7 +38,15 @@ const fields = z.object({
     .string()
     .regex(/^T\d{4}(\.\d{3})?$/)
     .nullish(),
-  wazuhRuleIds: z.array(z.string().regex(/^\d{1,8}$/)).max(200),
+  wazuhRuleIds: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(/^(\d{1,8}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/),
+    )
+    .max(200),
   nativeRuleUuids: z.array(z.string().trim().min(8).max(128)).max(200).optional(),
   sourceInstance: optText(120),
   space: optText(64),

@@ -42,9 +42,11 @@ export interface AgentMetricSampleInput {
 export function getMetricsIngestToken(): string {
   const configured = process.env.SOC_METRICS_INGEST_TOKEN?.trim();
   if (configured && configured.length >= 16) return configured;
-  return createHmac("sha256", getEncryptionSecret())
-    .update("pace-soc-metrics-ingest-v1")
-    .digest("hex");
+  return derivedMetricsToken();
+}
+
+function derivedMetricsToken(): string {
+  return createHmac("sha256", getEncryptionSecret()).update("pace-soc-metrics-ingest-v1").digest("hex");
 }
 
 export function getOptionalMetricsIngestToken(): string | null {
@@ -58,12 +60,16 @@ export function getOptionalMetricsIngestToken(): string | null {
 export function verifyMetricsIngestBearer(authHeader: string | null): boolean {
   if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
   const candidate = authHeader.slice("Bearer ".length).trim();
-  const expected = getOptionalMetricsIngestToken();
-  if (!candidate || !expected) return false;
-  const a = Buffer.from(candidate, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  if (!candidate) return false;
+  const accepted = [getOptionalMetricsIngestToken()];
+  // Transition only: hosts still holding the derived token keep reporting until they are re-enrolled.
+  if (process.env.SOC_METRICS_ACCEPT_DERIVED?.trim() === "true") accepted.push(derivedMetricsToken());
+  return accepted.some((expected) => {
+    if (!expected) return false;
+    const a = Buffer.from(candidate, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    return a.length === b.length && timingSafeEqual(a, b);
+  });
 }
 
 export async function recordAgentMetricSample(sample: AgentMetricSampleInput) {
@@ -97,14 +103,13 @@ export async function getLatestStoredMetrics(
   const found = new Map<string, StoredMetricValues>();
   try {
     const since = new Date(Date.now() - 24 * 60 * 60_000);
-    const rows = await getPrismaClient().socAgentMetric.findMany({
-      where: {
-        sampledAt: { gte: since },
-        ...(agentId ? { agentId } : {}),
-      },
-      orderBy: { sampledAt: "desc" },
-      take: agentId ? 1 : 500,
-    });
+    const metrics = getPrismaClient().socAgentMetric;
+    const where = { sampledAt: { gte: since }, ...(agentId ? { agentId } : {}) };
+    const latest = await metrics.groupBy({ by: ["agentId"], where, _max: { sampledAt: true } });
+    const keys = latest.flatMap(({ agentId: id, _max }) =>
+      _max.sampledAt ? [{ agentId: id, sampledAt: _max.sampledAt }] : [],
+    );
+    const rows = keys.length ? await metrics.findMany({ where: { OR: keys } }) : [];
     for (const row of rows) {
       if (found.has(row.agentId)) continue;
       found.set(row.agentId, {

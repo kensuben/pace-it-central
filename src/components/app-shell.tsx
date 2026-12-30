@@ -68,6 +68,7 @@ interface CurrentUser {
   name: string;
   role: string;
   totpEnabled?: boolean;
+  mustEnableTotp?: boolean;
 }
 interface NavBadges {
   pendingApprovals: number;
@@ -670,10 +671,11 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         open={paletteOpen}
       />
 
-      {securityOpen && (
+      {(securityOpen || Boolean(displayUser?.mustEnableTotp && !displayUser.totpEnabled)) && (
         <TotpSecurityModal
           onClose={() => setSecurityOpen(false)}
           onStatusChange={(enabled) => setTotpOverride(enabled)}
+          required={Boolean(displayUser?.mustEnableTotp && !displayUser.totpEnabled)}
         />
       )}
     </div>

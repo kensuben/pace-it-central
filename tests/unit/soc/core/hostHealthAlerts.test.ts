@@ -15,7 +15,7 @@ vi.mock("@/server/soc/wazuhClient", () => ({
 vi.mock("@/server/db/client", () => ({
   getPrismaClient: () => ({
     socAgentMetric: {
-      findMany: (...args: unknown[]) => findManyMock(...args),
+      groupBy: (...args: unknown[]) => findManyMock(...args),
     },
   }),
 }));
@@ -76,15 +76,11 @@ describe("hostHealthAlertService", () => {
     findManyMock.mockResolvedValueOnce([
       {
         agentId: "002",
-        agentName: "ubwsrv-01-2224",
-        hostname: "ubtsrvweb01",
-        sampledAt: new Date("2026-12-29T01:59:00Z"), // 1m ago (fresh)
+        _max: { agentName: "ubwsrv-01-2224", hostname: "ubtsrvweb01", sampledAt: new Date("2026-12-29T01:59:00Z") }, // fresh
       },
       {
         agentId: "003",
-        agentName: "cloud175",
-        hostname: "cloud175",
-        sampledAt: new Date("2026-12-29T01:48:00Z"), // 12m ago (stale)
+        _max: { agentName: "cloud175", hostname: "cloud175", sampledAt: new Date("2026-12-29T01:48:00Z") }, // 12m: stale
       },
     ]);
 

@@ -5,6 +5,22 @@ import { ASSET_CATEGORIES, ASSET_STATUSES, humanize, toDateInput, toPayload } fr
 import type { Asset, DeviceOption, OrgData, Person, ScenarioOption } from "./types";
 import { ErrorNotice, Field, FormModal, inputClass, Select, textareaClass, useFields } from "./ui";
 
+const EXPOSURES = [
+  ["UNKNOWN", "Not assessed"],
+  ["INTERNET_REACHABLE", "Reachable from the Internet"],
+  ["INTERNAL_REACHABLE", "Reachable from the internal network"],
+  ["LOCAL_PREREQ", "Local access required"],
+  ["CONSTRAINED_VERIFIED", "Constrained (verified)"],
+] as const;
+const BUSINESS_TIERS = [
+  ["UNKNOWN", "Not assessed"],
+  ["TIER_0", "Tier 0: identity, core network, hypervisor"],
+  ["PRODUCTION", "Production service"],
+  ["STANDARD", "Standard managed asset"],
+  ["LAB", "Lab / non-critical"],
+] as const;
+const toOptions = (items: readonly (readonly [string, string])[]) => items.map(([value, label]) => ({ value, label }));
+
 export function AssetFormModal({ asset, onClose, onSaved }: { asset?: Asset; onClose: () => void; onSaved: () => void }) {
   const org = useResource<OrgData>("/api/organization");
   const people = useResource<Person[]>("/api/people?pageSize=200");
@@ -26,6 +42,8 @@ export function AssetFormModal({ asset, onClose, onSaved }: { asset?: Asset; onC
     warrantyExpiry: toDateInput(asset?.warrantyExpiry),
     purchaseCostVnd: asset?.purchaseCostVnd?.toString() ?? "",
     notes: asset?.notes ?? "",
+    exposure: asset?.exposure ?? "UNKNOWN",
+    businessTier: asset?.businessTier ?? "UNKNOWN",
   }));
 
   const units = org.data?.items ?? [];
@@ -67,6 +85,8 @@ export function AssetFormModal({ asset, onClose, onSaved }: { asset?: Asset; onC
       <Field label="Purchase date"><input className={inputClass} type="date" {...bind("purchaseDate")} /></Field>
       <Field label="Warranty expiry"><input className={inputClass} type="date" {...bind("warrantyExpiry")} /></Field>
       <Field label="Purchase cost (VND)"><input className={inputClass} min={0} step="any" type="number" {...bind("purchaseCostVnd")} /></Field>
+      <Field label="Network exposure (SOC)"><Select options={toOptions(EXPOSURES)} {...bind("exposure")} /></Field>
+      <Field label="Business tier (SOC)"><Select options={toOptions(BUSINESS_TIERS)} {...bind("businessTier")} /></Field>
       <Field label="Notes" wide><textarea className={textareaClass} maxLength={4000} {...bind("notes")} /></Field>
     </FormModal>
   );

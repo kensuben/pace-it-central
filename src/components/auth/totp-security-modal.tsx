@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, Copy, ShieldCheck, ShieldOff, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -20,12 +21,16 @@ interface TotpSetup {
 interface TotpSecurityModalProps {
   onClose: () => void;
   onStatusChange?: (enabled: boolean) => void;
+  /** When true, modal cannot be dismissed until 2FA is enabled or the user signs out. */
+  required?: boolean;
 }
 
 export function TotpSecurityModal({
   onClose,
   onStatusChange,
+  required = false,
 }: Readonly<TotpSecurityModalProps>) {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<TotpStatus>({ enabled: false, enabledAt: null });
   const [setup, setSetup] = useState<TotpSetup | null>(null);
@@ -107,6 +112,9 @@ export function TotpSecurityModal({
       setCode("");
       setMessage("Đã bật xác thực 2 bước (TOTP) cho tài khoản của bạn.");
       onStatusChange?.(true);
+      if (required) {
+        window.location.reload();
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Không thể kích hoạt 2FA.");
     } finally {
@@ -151,6 +159,16 @@ export function TotpSecurityModal({
     window.setTimeout(() => setCopied(false), 1800);
   }
 
+  async function signOut() {
+    setBusy(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.push("/login");
+      router.refresh();
+    }
+  }
+
   const qrDataUri = setup
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qrSvg)}`
     : null;
@@ -183,17 +201,28 @@ export function TotpSecurityModal({
               </p>
             </div>
           </div>
-          <button
-            aria-label="Đóng"
-            className="grid size-8 cursor-pointer place-items-center rounded-lg border border-border text-muted-foreground hover:text-foreground"
-            onClick={onClose}
-            type="button"
-          >
-            <X size={16} />
-          </button>
+          {!required && (
+            <button
+              aria-label="Đóng"
+              className="grid size-8 cursor-pointer place-items-center rounded-lg border border-border text-muted-foreground hover:text-foreground"
+              onClick={onClose}
+              type="button"
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
 
         <div className="mt-5 space-y-4">
+          {required && !status.enabled && (
+            <p
+              className="rounded-lg border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-xs text-amber-200"
+              role="alert"
+            >
+              Tài khoản Quản trị / SOC Analyst bắt buộc bật xác thực 2 bước (2FA) trước khi tiếp tục
+              sử dụng hệ thống.
+            </p>
+          )}
           {error && (
             <p
               className="rounded-lg border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-sm text-rose-300"
@@ -328,9 +357,15 @@ export function TotpSecurityModal({
                 (khuyên dùng cho tài khoản Quản trị và SOC Analyst).
               </p>
               <div className="flex justify-end gap-2">
-                <Button onClick={onClose} type="button" variant="outline">
-                  Đóng
-                </Button>
+                {required ? (
+                  <Button disabled={busy} onClick={() => void signOut()} type="button" variant="outline">
+                    Đăng xuất
+                  </Button>
+                ) : (
+                  <Button onClick={onClose} type="button" variant="outline">
+                    Đóng
+                  </Button>
+                )}
                 <Button disabled={busy} onClick={() => void startSetup()} type="button">
                   {busy ? "Đang khởi tạo…" : "Thiết lập 2FA"}
                 </Button>

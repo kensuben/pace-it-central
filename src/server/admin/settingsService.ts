@@ -7,6 +7,7 @@ import type { SessionUser } from "@/server/auth";
 import { decryptSecret, encryptSecret } from "@/server/crypto";
 import { getPrismaClient } from "@/server/db/client";
 import { AppError } from "@/server/errors";
+import { isIpOrCidr } from "@/server/soc/activeResponseService";
 
 // Stored shapes must match the consumers: wazuhClient, llmProvider, emailService,
 // notifierService and vigilEngine. Secrets are one AES-GCM encrypted JSON object per key.
@@ -81,7 +82,7 @@ const sectionSchemas = {
     investigationV2Mode: z.enum(["off", "shadow", "enforce"]).optional().default("enforce"),
     activeResponseMode: z.enum(["dry_run", "live"]).optional().default("dry_run"),
     activeResponseAllowlist: z
-      .array(z.union([z.ipv4(), z.ipv6()], "Each entry must be an IP address."))
+      .array(z.string().trim().refine(isIpOrCidr, "Each entry must be an IP address or CIDR range."))
       .max(200)
       .optional()
       .default([]),

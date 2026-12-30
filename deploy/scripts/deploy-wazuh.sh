@@ -106,97 +106,74 @@ wazuh_indexer_password="$(read_env_var WAZUH_INDEXER_PASSWORD)"
 wazuh_manager_host="$(read_env_var WAZUH_MANAGER_HOST)"
 wazuh_extra_sans="$(read_env_var WAZUH_MANAGER_EXTRA_SANS)"
 node_extra_ca_certs="$(read_env_var NODE_EXTRA_CA_CERTS)"
-wazuh_retention_days="$(read_env_var WAZUH_RETENTION_DAYS)"
-wazuh_retention_days="${wazuh_retention_days:-30}"
 
 if [[ "${wazuh_indexer_java_opts}" =~ -(Xms|Xmx)1g\b ]]; then
   echo "Warning: WAZUH_INDEXER_JAVA_OPTS='${wazuh_indexer_java_opts}' is too low for Wazuh 5.0.0 and can cause 429 circuit_breaking_exception. Recommend '-Xms3g -Xmx3g'." >&2
 fi
 
-if [[ ! "${wazuh_retention_days}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "WAZUH_RETENTION_DAYS must be a positive integer (got '${wazuh_retention_days}')." >&2
-  exit 1
-fi
-
-apply_ism_retention_policy() {
-  local policy_id="pace-alerts-retention"
-  local policy_json
-  policy_json="$(cat <<EOF
-{
-  "policy": {
-    "description": "PACE IT Central Wazuh 5.0 events/findings retention policy (${wazuh_retention_days} days)",
-    "default_state": "hot",
-    "states": [
-      {
-        "name": "hot",
-        "actions": [],
-        "transitions": [
-          {
-            "state_name": "delete",
-            "conditions": {
-              "min_index_age": "${wazuh_retention_days}d"
-            }
-          }
-        ]
-      },
-      {
-        "name": "delete",
-        "actions": [
-          {
-            "delete": {}
-          }
-        ],
-        "transitions": []
-      }
-    ],
-    "ism_template": [
-      {
-        "index_patterns": ["wazuh-events-v5-*", "wazuh-findings-v5-*", "wazuh-alerts-*"],
-        "priority": 100
-      }
-    ]
-  }
+# Prints the response body followed by the HTTP status on the last line. The body is read from stdin.
+indexer_api() {
+  local method="$1" path="$2"
+  docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
+    sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -X "$1" -H "Content-Type: application/json" --data-binary @- -w "\n%{http_code}" "https://wazuh.indexer:9200$2"' \
+    _ "${method}" "${path}"
 }
-EOF
-)"
-  echo "Applying Wazuh Indexer ISM retention policy '${policy_id}' (${wazuh_retention_days}d)..."
-  local existing status body seq_no primary_term url
-  existing="$(docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-    sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -w "\n%{http_code}" "https://wazuh.indexer:9200/_plugins/_ism/policies/'"${policy_id}"'"')"
-  status="$(printf '%s\n' "${existing}" | tail -n 1)"
-  body="$(printf '%s\n' "${existing}" | sed '$d')"
 
-  if [[ "${status}" == "404" ]]; then
-    url="https://wazuh.indexer:9200/_plugins/_ism/policies/${policy_id}"
-  elif [[ "${status}" == "200" ]]; then
-    seq_no="$(printf '%s' "${body}" | grep -oE '"_seq_no":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
-    primary_term="$(printf '%s' "${body}" | grep -oE '"_primary_term":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
-    if [[ -z "${seq_no}" || -z "${primary_term}" ]]; then
-      echo "Could not read _seq_no/_primary_term from existing ISM policy response." >&2
+# Findings: Wazuh's own stream-findings-policy keeps each index at least 90 days after rollover.
+# The former PACE policy had no rollover step and could cut that to 30 days, so it is removed.
+apply_ism_retention_policy() {
+  local old_policy="pace-alerts-retention" res status body stream policy
+  res="$(indexer_api GET "/_plugins/_ism/policies/${old_policy}" </dev/null)"
+  status="$(tail -n 1 <<<"${res}")"
+
+  if [[ "${status}" == "200" ]]; then
+    for stream in findings events; do
+      policy="stream-${stream}-policy"
+      res="$(printf '{"policy_id":"%s"}' "${policy}" | indexer_api POST "/_plugins/_ism/change_policy/.ds-wazuh-${stream}-v5-*")"
+      status="$(tail -n 1 <<<"${res}")"
+      body="$(sed '$d' <<<"${res}")"
+      if [[ "${status}" != "200" && "${status}" != "404" ]]; then
+        echo "Could not move ${stream} indices to ${policy} (HTTP ${status}): ${body}" >&2
+        return 1
+      fi
+    done
+    res="$(indexer_api DELETE "/_plugins/_ism/policies/${old_policy}" </dev/null)"
+    status="$(tail -n 1 <<<"${res}")"
+    if [[ "${status}" != "200" ]]; then
+      echo "Could not delete ISM policy '${old_policy}' (HTTP ${status})." >&2
       return 1
     fi
-    url="https://wazuh.indexer:9200/_plugins/_ism/policies/${policy_id}?if_seq_no=${seq_no}&if_primary_term=${primary_term}"
-  else
-    echo "Unexpected HTTP ${status} reading ISM policy '${policy_id}': ${body}" >&2
+  elif [[ "${status}" != "404" ]]; then
+    echo "Unexpected HTTP ${status} reading ISM policy '${old_policy}'." >&2
     return 1
   fi
 
-  local put_res put_status put_body
-  put_res="$(printf '%s' "${policy_json}" | docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-    sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -X PUT -H "Content-Type: application/json" --data-binary @- -w "\n%{http_code}" "'"${url}"'"')"
-  put_status="$(printf '%s\n' "${put_res}" | tail -n 1)"
-  put_body="$(printf '%s\n' "${put_res}" | sed '$d')"
-  if [[ "${put_status}" != "200" && "${put_status}" != "201" ]]; then
-    echo "Failed to apply ISM policy '${policy_id}' (HTTP ${put_status}): ${put_body}" >&2
+  verify_findings_retention
+}
+
+# Fails when a findings index is unmanaged or follows another policy, instead of hiding it.
+verify_findings_retention() {
+  local res status body
+  res="$(indexer_api GET "/_plugins/_ism/explain/.ds-wazuh-findings-v5-*" </dev/null)"
+  status="$(tail -n 1 <<<"${res}")"
+  body="$(sed '$d' <<<"${res}")"
+  if [[ "${status}" == "404" ]]; then
+    echo "No findings index yet; run --apply-retention again after the first findings arrive."
+    return 0
+  fi
+  if [[ "${status}" != "200" ]]; then
+    echo "Could not read the retention state (HTTP ${status})." >&2
     return 1
   fi
-
-  # Attach to existing Wazuh 5.0 and legacy 4.x alert/event indices (non-fatal if absent or already managed).
-  for pattern in "wazuh-events-v5-*" "wazuh-findings-v5-*" "wazuh-alerts-*"; do
-    docker compose --env-file "${env_file}" -f "${wazuh_compose}" exec -T wazuh.indexer \
-      sh -c 'PW="$(grep "^WAZUH_INDEXER_ADMIN_PASSWORD=" /run/secrets/wazuh-credentials | cut -d= -f2-)"; curl -sS --cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem --resolve wazuh.indexer:9200:127.0.0.1 -u "admin:${PW}" -X POST -H "Content-Type: application/json" -d "{\"policy_id\":\"'"${policy_id}"'\"}" "https://wazuh.indexer:9200/_plugins/_ism/add/'"${pattern}"'"' >/dev/null || true
-  done
-  echo "ISM retention policy '${policy_id}' (${wazuh_retention_days} days) applied."
+  python3 -c '
+import json, sys
+rows = {k: v for k, v in json.load(sys.stdin).items() if isinstance(v, dict)}
+bad = [k for k, v in rows.items() if (v.get("policy_id") or v.get("index.plugins.index_state_management.policy_id")) != "stream-findings-policy"]
+if bad:
+    print("Findings indices without the 90-day policy: " + ", ".join(sorted(bad)), file=sys.stderr)
+    sys.exit(1)
+print(f"Retention verified: {len(rows)} findings indices follow stream-findings-policy (90 days after rollover).")
+' <<<"${body}"
 }
 
 if [[ "${apply_retention}" == "true" ]]; then
@@ -410,7 +387,7 @@ chmod 600 "${indexer_creds_file}" "${manager_creds_file}"
 # 8b. Start Wazuh 5.0.0 stack, waiting until both Indexer and Manager report healthy.
 docker compose --env-file "${env_file}" -f "${wazuh_compose}" up -d --wait --wait-timeout 300
 
-# 9. Apply ISM retention policy for Wazuh 5.0 events/findings indices.
+# 9. Verify the retention of Wazuh 5.0 findings.
 apply_ism_retention_policy
 
 # 10. Recreate app & soc-triage-worker so they pick up /certs/internal-ca.pem and .env Wazuh settings.

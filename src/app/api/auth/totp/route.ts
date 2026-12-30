@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import { z } from "zod";
 
-import { recordAuthEvent, requireAuth } from "@/server/auth";
+import { recordAuthEvent, requireAuth, requiresTotpSetup } from "@/server/auth";
 import {
   buildOtpAuthUri,
   formatSecretForDisplay,
@@ -128,6 +128,10 @@ export async function POST(request: Request) {
     if (!dbUser) throw new AppError("NOT_FOUND", "Account not found.", 404);
     if (!dbUser.totpEnabled || !dbUser.totpSecretEnc) {
       throw new AppError("TOTP_NOT_ENABLED", "2FA is not enabled.", 400);
+    }
+
+    if (requiresTotpSetup({ role: user.role, totpEnabled: false }, "PASSWORD")) {
+      throw new AppError("TOTP_REQUIRED", "2FA is mandatory for this role and cannot be disabled.", 403);
     }
 
     const passwordOk = verifyPassword(parsed.data.password, dbUser.passwordHash);
