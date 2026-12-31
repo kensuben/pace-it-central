@@ -282,6 +282,8 @@ export async function generateJsonWithLlm<T>(prompt: string, schema: z.ZodType<T
   const output = await callProvider(config, opts.system ?? DEFAULT_SYSTEM, prompt, opts.maxTokens ?? 2000);
   const parsed = schema.safeParse(extractJson(output));
   if (!parsed.success) {
+    // Field names only: the content may quote log data.
+    console.warn(`LLM output rejected at: ${parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`);
     throw new LlmError("LLM_INVALID_OUTPUT", "The model output did not match the expected schema.");
   }
   return { data: parsed.data, provider: config.provider, model: config.model };
