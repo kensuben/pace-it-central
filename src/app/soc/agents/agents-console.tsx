@@ -6,6 +6,8 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderCog,
   HardDrive,
   Network,
@@ -41,15 +43,19 @@ import {
   isValidAgentGroup,
   isValidAgentName,
   isValidAgentVersion,
-  isValidEnrollmentToken,
   isValidGpgFingerprint,
   isValidManagerHost,
   isWazuhV5Version,
   linuxInstallCommand,
+  linuxInstallScript,
   linuxMetricsCollectorCommand,
+  linuxMetricsCollectorScript,
   macosInstallCommand,
+  macosInstallScript,
   macosMetricsCollectorCommand,
+  macosMetricsCollectorScript,
   rhelInstallCommand,
+  rhelInstallScript,
   WAZUH_OFFICIAL_GPG_FPR,
   windowsInstallCommand,
   windowsMetricsCollectorCommand,
@@ -200,7 +206,30 @@ function insertBeforeClosingTag(xml: string, snippet: string): string {
   return `${xml.slice(0, idx).trimEnd()}\n\n${snippet}\n\n${xml.slice(idx)}`;
 }
 
-function CopyBlock({ title, command, hint }: { title: string; command: string | null; hint: string }) {
+function downloadShellScript(filename: string, rawScript: string) {
+  const lf = rawScript.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const blob = new Blob([lf], { type: "text/x-shellscript;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function CopyBlock({
+  title,
+  command,
+  hint,
+  download,
+}: {
+  title: string;
+  command: string | null;
+  hint: string;
+  download?: { filename: string; content: string | null };
+}) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     if (!command) return;
@@ -213,20 +242,40 @@ function CopyBlock({ title, command, hint }: { title: string; command: string | 
       window.setTimeout(() => setCopyState("idle"), 2600);
     }
   }
+  const canDownload = Boolean(download?.content);
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-[#08101a]">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-[#0c1522] px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[#0c1522] px-4 py-2.5">
         <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
           <Terminal className="text-[#59cbe8]" size={13} />
           {title}
         </span>
-        {command && (
-          <Button className="h-7 px-2.5 text-xs" onClick={() => void copy()} size="sm" type="button" variant="outline">
-            {copyState === "copied" ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
-            {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {canDownload && download?.content && (
+            <Button
+              className="h-7 px-2.5 text-xs"
+              onClick={() => downloadShellScript(download.filename, download.content!)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Download size={12} />
+              Download .sh
+            </Button>
+          )}
+          {command && (
+            <Button className="h-7 px-2.5 text-xs" onClick={() => void copy()} size="sm" type="button" variant="outline">
+              {copyState === "copied" ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
+              {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+            </Button>
+          )}
+        </div>
       </div>
+      {canDownload && download && (
+        <div className="border-b border-border bg-[#0a1320] px-4 py-2 text-[11px] text-muted-foreground">
+          Run: <code className="font-mono text-foreground">sudo bash {download.filename}</code> · Do not open and re-save this file in a Windows text editor (must keep LF line endings).
+        </div>
+      )}
       {command ? (
         <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#cfe8ff]">{command}</pre>
       ) : (
@@ -827,13 +876,14 @@ function DeployAgentPanel({
   const [versionOverride, setVersionOverride] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
   const [group, setGroup] = useState("");
-  const [enrollmentToken, setEnrollmentToken] = useState("");
+  const [mintedToken, setMintedToken] = useState<string | null>(null);
+  const [showMintedToken, setShowMintedToken] = useState(false);
+  const [mintedCopyState, setMintedCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [gpgFingerprint, setGpgFingerprint] = useState(WAZUH_OFFICIAL_GPG_FPR);
   const [tokenTtl, setTokenTtl] = useState("12h");
   const [tokenMaxUses, setTokenMaxUses] = useState("1");
   const [tokenDesc, setTokenDesc] = useState("");
   const [embedCa, setEmbedCa] = useState(true);
-  const [embedMetricsToken, setEmbedMetricsToken] = useState(false);
   const [metricsCopyState, setMetricsCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [mintBusy, setMintBusy] = useState(false);
   const [mintMsg, setMintMsg] = useState<string>();
@@ -856,11 +906,9 @@ function DeployAgentPanel({
   }>(isV5 ? "/api/soc/agents/tokens" : null);
   const trimmedName = agentName.trim();
   const trimmedGroup = group.trim();
-  const trimmedToken = enrollmentToken.trim();
   const options = {
     agentName: trimmedName || undefined,
     group: trimmedGroup || undefined,
-    enrollmentToken: isV5 ? trimmedToken || undefined : undefined,
     gpgFingerprint: gpgFingerprint.trim() || WAZUH_OFFICIAL_GPG_FPR,
   };
 
@@ -871,7 +919,6 @@ function DeployAgentPanel({
     : !effectiveVersion || isValidAgentVersion(effectiveVersion);
   const nameValid = !trimmedName || isValidAgentName(trimmedName);
   const groupValid = !trimmedGroup || isValidAgentGroup(trimmedGroup);
-  const tokenValid = !isV5 || !trimmedToken || isValidEnrollmentToken(trimmedToken);
   const fprValid = isValidGpgFingerprint(gpgFingerprint.trim() || WAZUH_OFFICIAL_GPG_FPR);
   const hostIsHostname = hostValid && !isIpLiteral(effectiveHost);
 
@@ -896,8 +943,10 @@ function DeployAgentPanel({
         },
       });
       if (res.data.token?.token) {
-        setEnrollmentToken(res.data.token.token);
-        setMintMsg("Minted enrollment token and injected it into the commands below. Copy it now — Wazuh only returns the raw token once.");
+        setMintedToken(res.data.token.token);
+        setShowMintedToken(false);
+        setMintedCopyState("idle");
+        setMintMsg("Minted enrollment token. Copy it now — Wazuh only returns the raw token once.");
       } else {
         setMintMsg("Enrollment token created.");
       }
@@ -927,6 +976,18 @@ function DeployAgentPanel({
     }
   }
 
+  async function copyMintedToken() {
+    if (!mintedToken) return;
+    try {
+      await navigator.clipboard.writeText(mintedToken);
+      setMintedCopyState("copied");
+      window.setTimeout(() => setMintedCopyState("idle"), 1800);
+    } catch {
+      setMintedCopyState("failed");
+      window.setTimeout(() => setMintedCopyState("idle"), 2600);
+    }
+  }
+
   async function copyMetricsToken() {
     if (!metricsCollector?.ingestToken) return;
     try {
@@ -942,7 +1003,6 @@ function DeployAgentPanel({
   const metricsOptions = metricsCollector
     ? {
         ingestUrl: metricsCollector.ingestUrl,
-        ingestToken: embedMetricsToken ? metricsCollector.ingestToken : undefined,
       }
     : undefined;
 
@@ -1023,8 +1083,8 @@ function DeployAgentPanel({
         </label>
       </div>
 
-      {/* GPG Fingerprint (+ optional Enrollment Token paste on Wazuh 5.x) */}
-      <div className={isV5 ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
+      {/* GPG Fingerprint */}
+      <div className="grid gap-3">
         <label className="grid gap-1 text-xs font-medium">
           <span>Wazuh GPG key fingerprint (40-hex pinned verification)</span>
           <input
@@ -1040,24 +1100,6 @@ function DeployAgentPanel({
             </span>
           )}
         </label>
-        {isV5 && (
-          <label className="grid gap-1 text-xs font-medium">
-            <span>Enrollment token (optional paste)</span>
-            <input
-              aria-invalid={!tokenValid}
-              className={`${inputClass} font-mono text-xs`}
-              onChange={(e) => setEnrollmentToken(e.target.value.trim())}
-              placeholder="Leave blank to prompt securely"
-              type="password"
-              value={enrollmentToken}
-            />
-            {!tokenValid && (
-              <span className="text-[11px] font-normal text-rose-300">
-                Token contains invalid characters.
-              </span>
-            )}
-          </label>
-        )}
       </div>
 
       {/* Wazuh 5.0 Enrollment Tokens section */}
@@ -1069,7 +1111,7 @@ function DeployAgentPanel({
                 Wazuh 5.0 Enrollment Tokens
               </h3>
               <p className="text-xs text-muted-foreground">
-                Agents enroll over HTTPS port <span className="font-mono text-foreground">1517</span> with a scoped token (replaces 4.x <span className="font-mono">authd.pass</span>). Leave the token field blank above if you prefer entering it interactively via <span className="font-mono">/dev/tty</span> or <span className="font-mono">WAZUH_TOKEN_FILE</span>. Newest first · Expired tokens are hidden and auto-purged after 3 business days.
+                Agents enroll over HTTPS port <span className="font-mono text-foreground">1517</span> with a scoped token (replaces 4.x <span className="font-mono">authd.pass</span>). Paste the token when the script prompts via <span className="font-mono">/dev/tty</span>, or pass <span className="font-mono">WAZUH_TOKEN_FILE</span> (root, mode 600). Newest first · Expired tokens are hidden and auto-purged after 3 business days.
               </p>
             </div>
             <Button onClick={tokensRes.reload} size="sm" type="button" variant="outline">
@@ -1122,6 +1164,62 @@ function DeployAgentPanel({
           {mintMsg && (
             <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200" role="status">
               {mintMsg}
+            </div>
+          )}
+
+          {mintedToken && (
+            <div className="space-y-2 rounded-lg border border-amber-400/40 bg-amber-500/10 p-3 text-xs">
+              <p className="text-amber-200">
+                Wazuh only returns this token once. Copy it now and paste it when the install script prompts for the token.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="Minted enrollment token"
+                  autoComplete="off"
+                  className={`${inputClass} h-8 min-w-[14rem] flex-1 font-mono text-xs`}
+                  readOnly
+                  type={showMintedToken ? "text" : "password"}
+                  value={mintedToken}
+                />
+                <Button
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => setShowMintedToken((prev) => !prev)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {showMintedToken ? <EyeOff size={12} /> : <Eye size={12} />}
+                  {showMintedToken ? "Hide" : "Show"}
+                </Button>
+                <Button
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => void copyMintedToken()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {mintedCopyState === "copied" ? <Check className="text-emerald-300" size={12} /> : <Copy size={12} />}
+                  {mintedCopyState === "copied"
+                    ? "Copied"
+                    : mintedCopyState === "failed"
+                      ? "Copy failed"
+                      : "Copy token"}
+                </Button>
+                <Button
+                  className="h-8 px-2.5 text-xs text-rose-300 hover:bg-rose-500/15"
+                  onClick={() => {
+                    setMintedToken(null);
+                    setShowMintedToken(false);
+                    setMintedCopyState("idle");
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <X size={12} />
+                  Clear
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1259,6 +1357,10 @@ function DeployAgentPanel({
       {osTab === "ubuntu" && (
         <CopyBlock
           command={linuxInstallCommand(effectiveHost, effectiveVersion, options)}
+          download={{
+            filename: "pace-wazuh-agent.sh",
+            content: linuxInstallScript(effectiveHost, effectiveVersion, options),
+          }}
           hint="Fix the invalid field above to generate the Ubuntu / Debian install script."
           title="Step 1: Install & Verify Wazuh Agent (Ubuntu / Debian APT)"
         />
@@ -1266,6 +1368,10 @@ function DeployAgentPanel({
       {osTab === "rhel" && (
         <CopyBlock
           command={rhelInstallCommand(effectiveHost, effectiveVersion, options)}
+          download={{
+            filename: "pace-wazuh-agent.sh",
+            content: rhelInstallScript(effectiveHost, effectiveVersion, options),
+          }}
           hint="Fix the invalid field above to generate the RHEL / Rocky / Alma install script."
           title="Step 1: Install & Verify Wazuh Agent (RHEL / Rocky / Alma YUM / DNF)"
         />
@@ -1280,6 +1386,10 @@ function DeployAgentPanel({
       {osTab === "macos" && (
         <CopyBlock
           command={macosInstallCommand(effectiveHost, effectiveVersion, options)}
+          download={{
+            filename: "pace-wazuh-agent.sh",
+            content: macosInstallScript(effectiveHost, effectiveVersion, options),
+          }}
           hint="macOS requires a valid Manager host and exact x.y.z version."
           title="Step 1: Install & Verify Wazuh Agent (macOS Apple Silicon / Intel)"
         />
@@ -1287,20 +1397,11 @@ function DeployAgentPanel({
 
       {metricsCollector && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-[#0b1626]/90 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
-              <input
-                checked={embedMetricsToken}
-                onChange={(e) => setEmbedMetricsToken(e.target.checked)}
-                type="checkbox"
-              />
-              Embed metrics token in script
-            </label>
-            <span className="text-muted-foreground">
-              Leave unchecked to prompt securely via <span className="font-mono text-foreground">/dev/tty</span> or{" "}
-              <span className="font-mono text-foreground">PACE_METRICS_TOKEN_FILE</span> when sharing scripts.
-            </span>
-          </div>
+          <span className="text-muted-foreground">
+            The metrics script is never embedded with secrets — paste the token when prompted via{" "}
+            <span className="font-mono text-foreground">/dev/tty</span> or pass{" "}
+            <span className="font-mono text-foreground">PACE_METRICS_TOKEN_FILE</span> (root, mode 600).
+          </span>
           <Button
             className="h-7 shrink-0 px-2.5 text-xs"
             onClick={() => void copyMetricsToken()}
@@ -1321,6 +1422,10 @@ function DeployAgentPanel({
       {(osTab === "ubuntu" || osTab === "rhel") && (
         <CopyBlock
           command={linuxMetricsCollectorCommand(metricsOptions)}
+          download={{
+            filename: "pace-metrics.sh",
+            content: linuxMetricsCollectorScript(metricsOptions),
+          }}
           hint="Configure APP_BASE_URL/ALLOWED_ORIGIN and sign in as ADMIN to include direct 1-minute HTTPS telemetry settings."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (1m live CPU / RAM / Disk)"
         />
@@ -1335,6 +1440,10 @@ function DeployAgentPanel({
       {osTab === "macos" && (
         <CopyBlock
           command={macosMetricsCollectorCommand(metricsOptions)}
+          download={{
+            filename: "pace-metrics.sh",
+            content: macosMetricsCollectorScript(metricsOptions),
+          }}
           hint="Sign in as ADMIN with APP_BASE_URL/ALLOWED_ORIGIN configured to generate the macOS launchd collector."
           title="Step 2 (Recommended — Run after Step 1): PACE Host Metrics Collector (macOS launchd 60s)"
         />
