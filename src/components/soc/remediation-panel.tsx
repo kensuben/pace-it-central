@@ -6,8 +6,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { RemediationAdvice, RemediationRequestInput } from "@/server/ai/remediationAdvisor";
 
-import { errorMessage, sendJson } from "./soc-utils";
+import { errorMessage, formatDuration, sendJson } from "./soc-utils";
 import { Badge, ErrorBanner } from "./ui";
+import { useElapsed } from "./use-elapsed";
 
 type Advice = RemediationAdvice & { kevCves: string[]; kevComplete: boolean };
 
@@ -15,13 +16,36 @@ export function RemediationPanel({ request }: { request: RemediationRequestInput
   const [advice, setAdvice] = useState<Advice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [timing, setTiming] = useState<{
+    ok: boolean;
+    totalMs: number;
+    serverMs?: number;
+  } | null>(null);
+  const elapsed = useElapsed();
 
   async function suggest() {
     setBusy(true);
     setError(null);
+    setTiming(null);
+    elapsed.start();
     try {
-      setAdvice((await sendJson<Advice>("/api/soc/ai/remediation", "POST", request)).data);
+      const { data, meta } = await sendJson<Advice>(
+        "/api/soc/ai/remediation",
+        "POST",
+        request,
+      );
+      const totalMs = elapsed.stop();
+      const serverMs =
+        typeof meta.durationMs === "number" &&
+        Number.isFinite(meta.durationMs) &&
+        meta.durationMs >= 0
+          ? meta.durationMs
+          : undefined;
+      setTiming({ ok: true, totalMs, serverMs });
+      setAdvice(data);
     } catch (failure) {
+      const totalMs = elapsed.stop();
+      setTiming({ ok: false, totalMs });
       setError(errorMessage(failure));
     } finally {
       setBusy(false);
@@ -31,10 +55,32 @@ export function RemediationPanel({ request }: { request: RemediationRequestInput
   return (
     <div className="space-y-4">
       <ErrorBanner message={error} />
-      <Button disabled={busy} onClick={() => void suggest()} size="sm" type="button" variant="outline">
-        <BookOpenCheck size={15} />
-        {busy ? "Searching playbooks…" : advice ? "Suggest again" : "Suggest fix from playbooks"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button disabled={busy} onClick={() => void suggest()} size="sm" type="button" variant="outline">
+          <BookOpenCheck size={15} />
+          {busy ? "Searching playbooks…" : advice ? "Suggest again" : "Suggest fix from playbooks"}
+        </Button>
+        {busy && (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            Elapsed {formatDuration(elapsed.elapsedMs)}
+          </span>
+        )}
+        {!busy && timing && (
+          <span
+            aria-live="polite"
+            className="text-xs tabular-nums text-muted-foreground"
+            role="status"
+          >
+            {timing.ok
+              ? `Completed in ${formatDuration(timing.totalMs)}${
+                  timing.serverMs !== undefined
+                    ? ` · AI ${formatDuration(timing.serverMs)}`
+                    : ""
+                }`
+              : `Failed after ${formatDuration(timing.totalMs)}`}
+          </span>
+        )}
+      </div>
       {busy && <p className="text-xs text-muted-foreground">The local model can take up to a few minutes.</p>}
       {advice && <AdviceView advice={advice} />}
     </div>

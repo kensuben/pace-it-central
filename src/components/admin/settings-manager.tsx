@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { apiRequest, useResource } from "@/components/itam/api";
 import { Badge } from "@/components/itam/status-badges";
 import { ErrorNotice, Field, inputClass, PageHeader, Select, Skeleton, Tabs, textareaClass } from "@/components/itam/ui";
+import { formatDuration } from "@/components/soc/soc-utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import type { AiGroupStats, AiStatsResult } from "@/server/ai/aiStats";
 
 const TABS = [
   { id: "wazuh", label: "Wazuh SIEM" },
@@ -263,36 +265,141 @@ function LlmForm({ data, reload }: FormProps) {
   }
 
   return (
-    <SectionForm body={() => toBody(form.values)} form={form} name="llm" note={note} reload={reload} secrets={["apiKey"]} section={section} title="Multi-LLM AI triage">
-      <div className="sm:col-span-2"><Check form={form} label="Enable AI triage" name="enabled" /></div>
-      <Field label="Provider"><Select {...form.text("provider")} options={[{ value: "ANTHROPIC", label: "Anthropic" }, { value: "GEMINI", label: "Google Gemini" }, { value: "OPENAI_COMPAT", label: "OpenAI-compatible / AnythingLLM / Ollama" }]} /></Field>
-      <Field label="Model (blank for the default)"><input {...form.text("model")} maxLength={128} /></Field>
-      {form.values.provider === "OPENAI_COMPAT" && (
-        <Field label="Knowledge workspace (AnythingLLM slug, for fix suggestions)"><input {...form.text("knowledgeModel")} maxLength={128} placeholder="soc-knowledge" /></Field>
-      )}
-      <Field label="Base URL (OpenAI-compatible only)" wide><input {...form.text("baseUrl")} placeholder="http://<host>:3001/api/v1/openai" type="url" /></Field>
-      {form.values.provider === "OPENAI_COMPAT" && (
-        <div className="space-y-1 text-sm text-muted-foreground sm:col-span-2">
-          <p>
-            <strong>AnythingLLM v1.21+:</strong> Base URL <code>http://&lt;host&gt;:3001/api/v1/openai</code>, Model = workspace slug (e.g. <code>soc-triage</code>), API key = scoped key restricted to <code>OpenAI compatible</code> + <code>soc-triage</code> only.
-          </p>
-          <p>
-            <strong>Ollama:</strong> Base URL <code>http://host.docker.internal:11434/v1</code>, Model = e.g. <code>qwen2.5:14b</code> (no API key needed).
-          </p>
-        </div>
-      )}
-      <SecretField form={form} label="API key" name="apiKey" section={section} />
-      <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
-        <Button disabled={testing} onClick={() => void testConnection()} size="sm" type="button" variant="outline">
-          {testing ? "Testing…" : "Test LLM connection"}
-        </Button>
-        {testResult && (
-          <span className={testResult.ok ? "text-xs text-emerald-300" : "text-xs text-rose-300"} role="status">
-            {testResult.text}
-          </span>
+    <div className="space-y-4">
+      <SectionForm body={() => toBody(form.values)} form={form} name="llm" note={note} reload={reload} secrets={["apiKey"]} section={section} title="Multi-LLM AI triage">
+        <div className="sm:col-span-2"><Check form={form} label="Enable AI triage" name="enabled" /></div>
+        <Field label="Provider"><Select {...form.text("provider")} options={[{ value: "ANTHROPIC", label: "Anthropic" }, { value: "GEMINI", label: "Google Gemini" }, { value: "OPENAI_COMPAT", label: "OpenAI-compatible / AnythingLLM / Ollama" }]} /></Field>
+        <Field label="Model (blank for the default)"><input {...form.text("model")} maxLength={128} /></Field>
+        {form.values.provider === "OPENAI_COMPAT" && (
+          <Field label="Knowledge workspace (AnythingLLM slug, for fix suggestions)"><input {...form.text("knowledgeModel")} maxLength={128} placeholder="soc-knowledge" /></Field>
         )}
-      </div>
-    </SectionForm>
+        <Field label="Base URL (OpenAI-compatible only)" wide><input {...form.text("baseUrl")} placeholder="http://<host>:3001/api/v1/openai" type="url" /></Field>
+        {form.values.provider === "OPENAI_COMPAT" && (
+          <div className="space-y-1 text-sm text-muted-foreground sm:col-span-2">
+            <p>
+              <strong>AnythingLLM v1.21+:</strong> Base URL <code>http://&lt;host&gt;:3001/api/v1/openai</code>, Model = workspace slug (e.g. <code>soc-triage</code>), API key = scoped key restricted to <code>OpenAI compatible</code> + <code>soc-triage</code> only.
+            </p>
+            <p>
+              <strong>Ollama:</strong> Base URL <code>http://host.docker.internal:11434/v1</code>, Model = e.g. <code>qwen2.5:14b</code> (no API key needed).
+            </p>
+          </div>
+        )}
+        <SecretField form={form} label="API key" name="apiKey" section={section} />
+        <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+          <Button disabled={testing} onClick={() => void testConnection()} size="sm" type="button" variant="outline">
+            {testing ? "Testing…" : "Test LLM connection"}
+          </Button>
+          {testResult && (
+            <span className={testResult.ok ? "text-xs text-emerald-300" : "text-xs text-rose-300"} role="status">
+              {testResult.text}
+            </span>
+          )}
+        </div>
+      </SectionForm>
+      <AiResponseStatsCard />
+    </div>
+  );
+}
+
+function AiResponseStatsCard() {
+  const [stats, setStats] = useState<AiStatsResult | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<AiStatsResult>("/api/soc/ai/stats?days=7")
+      .then((res) => {
+        if (cancelled) return;
+        setStats(res.data);
+        setTruncated(res.meta?.truncated === true);
+      })
+      .catch((cause) => {
+        if (cancelled) return;
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not load AI response times.",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const rows: { label: string; data: AiGroupStats }[] = stats
+    ? [
+        { label: "Analysis", data: stats.analysis },
+        { label: "Remediation", data: stats.remediation },
+      ]
+    : [];
+
+  return (
+    <Card>
+      <CardContent className="space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">AI response times (last 7 days)</h3>
+          {truncated && (
+            <span className="text-xs text-muted-foreground">
+              Showing the 1,000 most recent records.
+            </span>
+          )}
+        </div>
+        {error ? (
+          <p className="text-xs text-rose-300" role="alert">
+            {error}
+          </p>
+        ) : !stats ? (
+          <p className="text-xs text-muted-foreground">Loading…</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b text-muted-foreground">
+                  <th className="py-2 pr-4 font-medium">Endpoint</th>
+                  <th className="py-2 pr-4 font-medium">Calls</th>
+                  <th className="py-2 pr-4 font-medium">Failed</th>
+                  <th className="py-2 pr-4 font-medium">Failure rate</th>
+                  <th className="py-2 pr-4 font-medium">p50</th>
+                  <th className="py-2 pr-4 font-medium">p95</th>
+                  <th className="py-2 font-medium">Max</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ label, data }) => (
+                  <tr className="border-b last:border-0" key={label}>
+                    <td className="py-2 pr-4 font-medium">{label}</td>
+                    <td className="py-2 pr-4 tabular-nums">
+                      {data.count}
+                      {data.count < 20 && (
+                        <span className="ml-2 text-muted-foreground">
+                          Small sample
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-4 tabular-nums">{data.failed}</td>
+                    <td className="py-2 pr-4 tabular-nums">
+                      {data.failureRate === null
+                        ? "—"
+                        : `${(data.failureRate * 100).toFixed(1)}%`}
+                    </td>
+                    <td className="py-2 pr-4 tabular-nums">
+                      {data.p50Ms === null ? "—" : formatDuration(data.p50Ms)}
+                    </td>
+                    <td className="py-2 pr-4 tabular-nums">
+                      {data.p95Ms === null ? "—" : formatDuration(data.p95Ms)}
+                    </td>
+                    <td className="py-2 tabular-nums">
+                      {data.maxMs === null ? "—" : formatDuration(data.maxMs)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

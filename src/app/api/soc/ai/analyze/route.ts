@@ -21,12 +21,16 @@ function truncate(value: unknown, max: number): string {
 }
 
 export async function POST(request: Request) {
+  let user: Awaited<ReturnType<typeof requireRole>> | null = null;
+  let entityId: string | null = null;
+  let config: Awaited<ReturnType<typeof getLlmConfig>> = null;
   try {
-    const user = await requireRole(["ADMIN", "SOC_ANALYST"], request);
+    user = await requireRole(["ADMIN", "SOC_ANALYST"], request);
     if (!limiter.hit(user.id)) throw new AppError("RATE_LIMITED", "Too many AI requests. Try again shortly.", 429);
     const body = parseInput(bodySchema, await request.json().catch(() => null));
+    entityId = body.type;
 
-    const config = await getLlmConfig();
+    config = await getLlmConfig();
     const budget = evidenceBudget(config?.provider);
     const compacted = body.type === "logs" ? compactLogs(body.logs, budget) : null;
     const evidence = compacted?.logs ?? (body.type === "alert" ? truncate(body.data, Math.min(8000, budget)) : "");
@@ -36,7 +40,7 @@ export async function POST(request: Request) {
       '"threats":[{"name":"...","mitreId":"T1110 or null","description":"..."}],"insights":["..."],"recommendations":["..."]}',
       wrapUntrusted(evidence),
     ].join("\n");
-    const { data, provider, model } = await generateJsonWithLlm(prompt, analysisSchema, { config });
+    const { data, provider, model, durationMs } = await generateJsonWithLlm(prompt, analysisSchema, { config });
 
     await getPrismaClient().auditLog.create({
       data: {
@@ -45,12 +49,34 @@ export async function POST(request: Request) {
         action: "SOC_AI_ANALYSIS",
         entityType: "AiAnalysis",
         entityId: body.type,
-        afterJson: { provider, model },
+        afterJson: { ok: true, provider, model, durationMs },
       },
     });
-    return apiSuccess(data, { available: true, provider, model, ...(compacted && { evidence: compacted.stats }) });
+    return apiSuccess(data, { available: true, provider, model, durationMs, ...(compacted && { evidence: compacted.stats }) });
   } catch (error) {
     if (error instanceof LlmError) {
+      if (error.durationMs !== undefined && user && entityId) {
+        try {
+          await getPrismaClient().auditLog.create({
+            data: {
+              actorId: user.username,
+              actorUserId: user.id,
+              action: "SOC_AI_ANALYSIS",
+              entityType: "AiAnalysis",
+              entityId,
+              afterJson: {
+                ok: false,
+                code: error.code,
+                durationMs: error.durationMs,
+                provider: error.provider ?? config?.provider ?? null,
+                model: error.model ?? config?.model ?? null,
+              },
+            },
+          });
+        } catch {
+          console.warn("Could not record AI analysis failure audit.");
+        }
+      }
       const status = error.code === "LLM_NOT_CONFIGURED" ? 503 : 502;
       return apiError(new AppError(error.code, error.message, status));
     }

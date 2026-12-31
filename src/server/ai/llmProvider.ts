@@ -15,6 +15,9 @@ export class LlmError extends Error {
   constructor(
     public readonly code: LlmErrorCode,
     message: string,
+    public readonly durationMs?: number,
+    public readonly provider?: LlmProviderType,
+    public readonly model?: string,
   ) {
     super(message);
     this.name = "LlmError";
@@ -279,14 +282,24 @@ export interface GenerateOptions {
 export async function generateJsonWithLlm<T>(prompt: string, schema: z.ZodType<T>, opts: GenerateOptions = {}) {
   const config = opts.config === undefined ? await getLlmConfig() : opts.config;
   if (!config) throw new LlmError("LLM_NOT_CONFIGURED", "No LLM provider is configured.");
-  const output = await callProvider(config, opts.system ?? DEFAULT_SYSTEM, prompt, opts.maxTokens ?? 2000);
-  const parsed = schema.safeParse(extractJson(output));
-  if (!parsed.success) {
-    // Field names only: the content may quote log data.
-    console.warn(`LLM output rejected at: ${parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`);
-    throw new LlmError("LLM_INVALID_OUTPUT", "The model output did not match the expected schema.");
+  const startedAt = performance.now();
+  try {
+    const output = await callProvider(config, opts.system ?? DEFAULT_SYSTEM, prompt, opts.maxTokens ?? 2000);
+    const parsed = schema.safeParse(extractJson(output));
+    if (!parsed.success) {
+      // Field names only: the content may quote log data.
+      console.warn(`LLM output rejected at: ${parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`);
+      throw new LlmError("LLM_INVALID_OUTPUT", "The model output did not match the expected schema.");
+    }
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+    return { data: parsed.data, provider: config.provider, model: config.model, durationMs };
+  } catch (error) {
+    if (error instanceof LlmError && error.code !== "LLM_NOT_CONFIGURED") {
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+      throw new LlmError(error.code, error.message, durationMs, config.provider, config.model);
+    }
+    throw error;
   }
-  return { data: parsed.data, provider: config.provider, model: config.model };
 }
 
 /** Redacts, then frames attacker-controllable data so it cannot close its own delimiter. */

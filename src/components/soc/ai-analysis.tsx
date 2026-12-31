@@ -7,8 +7,14 @@ import { Button } from "@/components/ui/button";
 import type { EvidenceStats } from "@/server/ai/evidence";
 import type { AiAnalysis } from "@/server/ai/types";
 
-import { errorMessage, mitreTechniqueUrl, sendJson } from "./soc-utils";
+import {
+  errorMessage,
+  formatDuration,
+  mitreTechniqueUrl,
+  sendJson,
+} from "./soc-utils";
 import { ErrorBanner, SeverityBadge } from "./ui";
+import { useElapsed } from "./use-elapsed";
 
 export type AnalyzeRequest =
   | { type: "alert"; data: Record<string, unknown> }
@@ -22,22 +28,40 @@ export function AiAnalysisPanel({ request }: { request: AnalyzeRequest }) {
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [timing, setTiming] = useState<{
+    ok: boolean;
+    totalMs: number;
+    serverMs?: number;
+  } | null>(null);
+  const elapsed = useElapsed();
 
   async function analyze() {
     setBusy(true);
     setError(null);
+    setTiming(null);
+    elapsed.start();
     try {
       const { data, meta } = await sendJson<AiAnalysis>(
         "/api/soc/ai/analyze",
         "POST",
         request,
       );
+      const totalMs = elapsed.stop();
+      const serverMs =
+        typeof meta.durationMs === "number" &&
+        Number.isFinite(meta.durationMs) &&
+        meta.durationMs >= 0
+          ? meta.durationMs
+          : undefined;
+      setTiming({ ok: true, totalMs, serverMs });
       setResult({
         analysis: data,
         model: [meta.provider, meta.model].filter(Boolean).join(" · "),
         evidence: (meta.evidence as EvidenceStats | undefined) ?? null,
       });
     } catch (failure) {
+      const totalMs = elapsed.stop();
+      setTiming({ ok: false, totalMs });
       setError(errorMessage(failure));
     } finally {
       setBusy(false);
@@ -47,15 +71,37 @@ export function AiAnalysisPanel({ request }: { request: AnalyzeRequest }) {
   return (
     <div className="space-y-4">
       <ErrorBanner message={error} />
-      <Button
-        disabled={busy}
-        onClick={() => void analyze()}
-        size="sm"
-        type="button"
-      >
-        <Sparkles size={15} />
-        {busy ? "Analyzing…" : result ? "Analyze again" : "Analyze with AI"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          disabled={busy}
+          onClick={() => void analyze()}
+          size="sm"
+          type="button"
+        >
+          <Sparkles size={15} />
+          {busy ? "Analyzing…" : result ? "Analyze again" : "Analyze with AI"}
+        </Button>
+        {busy && (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            Elapsed {formatDuration(elapsed.elapsedMs)}
+          </span>
+        )}
+        {!busy && timing && (
+          <span
+            aria-live="polite"
+            className="text-xs tabular-nums text-muted-foreground"
+            role="status"
+          >
+            {timing.ok
+              ? `Completed in ${formatDuration(timing.totalMs)}${
+                  timing.serverMs !== undefined
+                    ? ` · AI ${formatDuration(timing.serverMs)}`
+                    : ""
+                }`
+              : `Failed after ${formatDuration(timing.totalMs)}`}
+          </span>
+        )}
+      </div>
       {result?.evidence && (
         <p className="text-xs text-muted-foreground">
           Read {result.evidence.covered} of {result.evidence.received} events ({result.evidence.groups} distinct).
