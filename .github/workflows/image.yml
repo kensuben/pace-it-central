@@ -4,13 +4,12 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+    # Neither is copied into an image. GitHub ignores path filters for tag pushes.
+    paths-ignore: ["*.md", "documents/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
 concurrency:
   group: image-${{ github.ref }}
@@ -21,57 +20,25 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  verify:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  # Runs alongside the checks. Images are pushed by digest only, so no tag exists
+  # until the publish job confirms that every check passed.
+  build:
+    name: build (${{ matrix.target }})
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-bookworm
-        env:
-          POSTGRES_DB: pace_digital_twin_test
-          POSTGRES_USER: pace
-          POSTGRES_PASSWORD: pace_test_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U pace -d pace_digital_twin_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql://pace:pace_test_password@localhost:5432/pace_digital_twin_test?schema=public
-      DEMO_MODE: "true"
-      JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-chars
-      ENCRYPTION_KEY: ci-only-encryption-key-at-least-thirty-two-chars
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Generate Prisma Client
-        run: |
-          npx prisma validate
-          npm run db:generate
-          npm run db:deploy
-          npm run db:seed
-
-      - name: Run required quality gates
-        run: |
-          npm run lint
-          npm run typecheck
-          npm run test:coverage
-          npm run build
-
-  publish:
-    needs: verify
-    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        target: [runner, migrator, pdf-worker]
+    outputs:
+      runner: ${{ steps.digest.outputs.runner }}
+      migrator: ${{ steps.digest.outputs.migrator }}
+      pdf-worker: ${{ steps.digest.outputs.pdf-worker }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -86,7 +53,57 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate OCI metadata and immutable tags
+      - name: Generate OCI labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+
+      # One cache scope per image: with a shared scope each build overwrites the last one.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,scope=${{ matrix.target }},mode=max,ignore-error=true
+          provenance: mode=max
+          sbom: true
+
+      - name: Export digest
+        id: digest
+        env:
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "${TARGET}=${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+  publish:
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate immutable tags
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -98,92 +115,51 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
 
-      - name: Generate migrator OCI metadata
-        id: migrator-meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=sha,format=long,prefix=sha-,suffix=-migrator
-            type=ref,event=branch,suffix=-migrator
-            type=semver,pattern={{version}},suffix=-migrator
-            type=semver,pattern={{major}}.{{minor}},suffix=-migrator
-            type=semver,pattern={{major}},suffix=-migrator
-
-      - name: Generate PDF worker OCI metadata
-        id: worker-meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=sha,format=long,prefix=sha-,suffix=-pdf-worker
-            type=ref,event=branch,suffix=-pdf-worker
-            type=semver,pattern={{version}},suffix=-pdf-worker
-            type=semver,pattern={{major}}.{{minor}},suffix=-pdf-worker
-            type=semver,pattern={{major}},suffix=-pdf-worker
-
-      - name: Build and publish image
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: runner
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: mode=max
-          sbom: true
-
-      - name: Build and publish migration image
-        id: migrator-build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: migrator
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.migrator-meta.outputs.tags }}
-          labels: ${{ steps.migrator-meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: mode=max
-          sbom: true
-
-      - name: Build and publish PDF worker image
-        id: worker-build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: pdf-worker
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.worker-meta.outputs.tags }}
-          labels: ${{ steps.worker-meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: mode=max
-          sbom: true
-
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ needs.build.outputs.runner }}
           push-to-registry: true
 
       - name: Attest migration build provenance
         uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.migrator-build.outputs.digest }}
+          subject-digest: ${{ needs.build.outputs.migrator }}
           push-to-registry: true
 
       - name: Attest PDF worker build provenance
         uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.worker-build.outputs.digest }}
+          subject-digest: ${{ needs.build.outputs.pdf-worker }}
           push-to-registry: true
+
+      # Last on purpose: servers only see new tags once everything above succeeded.
+      - name: Tag the tested images
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          RUNNER: ${{ needs.build.outputs.runner }}
+          MIGRATOR: ${{ needs.build.outputs.migrator }}
+          PDF_WORKER: ${{ needs.build.outputs.pdf-worker }}
+        run: |
+          tag_image() {
+            local digest="$1" suffix="$2" tag actual
+            local args=()
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for '${suffix}'" >&2; return 1; }
+            while IFS= read -r tag; do
+              [[ -n "${tag}" ]] && args+=(--tag "${tag}${suffix}")
+            done <<< "${TAGS}"
+            (( ${#args[@]} > 0 )) || { echo "No tags generated" >&2; return 1; }
+            docker buildx imagetools create "${args[@]}" "${IMAGE}@${digest}"
+            # The tag must point at the digest that was attested.
+            actual="$(docker buildx imagetools inspect "${args[1]}" --format '{{.Manifest.Digest}}')"
+            [[ "${actual}" == "${digest}" ]] || { echo "${args[1]} is ${actual}, expected ${digest}" >&2; return 1; }
+            echo "${args[1]} -> ${digest}"
+          }
+          # The app comes last so its migrator and worker already exist.
+          tag_image "${MIGRATOR}" "-migrator"
+          tag_image "${PDF_WORKER}" "-pdf-worker"
+          tag_image "${RUNNER}" ""

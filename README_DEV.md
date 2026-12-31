@@ -143,7 +143,8 @@ Vendor model seed là read-only qua M1 API. Custom model được gắn `USER_CO
 
 ## CI/CD foundation
 
-- `.github/workflows/ci.yml`: chạy migration trên PostgreSQL sạch, lint, typecheck, coverage, build, E2E smoke và build cả hai Docker target trên PR/push main.
-- `.github/workflows/image.yml`: publish cặp `sha-<commit>` và `sha-<commit>-migrator`; SemVer tag chỉ sinh từ release tag.
+- `.github/workflows/checks.yml`: phần kiểm tra dùng chung (lint, typecheck, coverage; migration trên PostgreSQL sạch và E2E smoke).
+- `.github/workflows/ci.yml`: chạy trên PR, gọi `checks.yml` và build thử ba Docker target. Job `quality` tổng hợp kết quả.
+- `.github/workflows/image.yml`: chạy trên push main và release tag. Kiểm tra và build song song, image đẩy lên theo digest; chỉ gắn tag `main`, `sha-<commit>` (kèm `-migrator`, `-pdf-worker`) khi mọi kiểm tra đạt. SemVer tag chỉ sinh từ release tag.
 - `deploy/compose.prod.yaml`: host chỉ pull image; không build source.
 - `deploy/scripts/deploy.sh`: pull cả hai image, chạy `prisma migrate deploy` one-shot, sau đó start/health-wait application.

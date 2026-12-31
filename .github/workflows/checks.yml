@@ -1,0 +1,94 @@
+name: Checks
+
+# Shared by ci.yml (pull requests) and image.yml (main, tags) so both run the same gates.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: lint, types, unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Only parsed by `prisma validate`; no database is contacted in this job.
+      DATABASE_URL: postgresql://pace:pace_test_password@localhost:5432/pace_digital_twin_test?schema=public
+      DEMO_MODE: "true"
+      JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-chars
+      ENCRYPTION_KEY: ci-only-encryption-key-at-least-thirty-two-chars
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate and generate Prisma Client
+        run: |
+          npx prisma validate
+          npm run db:generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+  e2e:
+    name: migrations, e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: pace_digital_twin_test
+          POSTGRES_USER: pace
+          POSTGRES_PASSWORD: pace_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pace -d pace_digital_twin_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://pace:pace_test_password@localhost:5432/pace_digital_twin_test?schema=public
+      DEMO_MODE: "true"
+      JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-chars
+      ENCRYPTION_KEY: ci-only-encryption-key-at-least-thirty-two-chars
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply migrations to a clean database
+        run: |
+          npm run db:generate
+          npm run db:deploy
+          npm run db:seed
+
+      - name: Install Playwright headless Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Foundation E2E smoke tests
+        run: npm run test:e2e

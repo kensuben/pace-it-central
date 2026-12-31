@@ -1,9 +1,8 @@
 name: CI
 
+# Pushes to main are covered by image.yml, which runs the same checks before publishing.
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -13,73 +12,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  # The runner target runs `next build`, so there is no separate production build step.
+  container:
+    name: container (${{ matrix.target }})
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-bookworm
-        env:
-          POSTGRES_DB: pace_digital_twin_test
-          POSTGRES_USER: pace
-          POSTGRES_PASSWORD: pace_test_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U pace -d pace_digital_twin_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql://pace:pace_test_password@localhost:5432/pace_digital_twin_test?schema=public
-      DEMO_MODE: "true"
-      JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-chars
-      ENCRYPTION_KEY: ci-only-encryption-key-at-least-thirty-two-chars
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        target: [runner, migrator, pdf-worker]
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Reads the cache written by main; pull requests do not write, to save cache quota.
+      - name: Build container without publishing
+        uses: docker/build-push-action@v6
         with:
-          node-version-file: .node-version
-          cache: npm
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.target }}
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Validate and generate Prisma Client
+  # Keeps the check name "quality" stable for branch protection rules.
+  quality:
+    if: always()
+    needs: [checks, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          CONTAINER: ${{ needs.container.result }}
         run: |
-          npx prisma validate
-          npm run db:generate
-
-      - name: Apply migrations to a clean database
-        run: |
-          npm run db:deploy
-          npm run db:seed
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Unit tests with coverage
-        run: npm run test:coverage
-
-      - name: Production build
-        run: npm run build
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Foundation E2E smoke tests
-        run: npm run test:e2e
-
-      - name: Build application container without publishing
-        run: docker build --target runner --tag pace-digitaltwin:${{ github.sha }} .
-
-      - name: Build migration container without publishing
-        run: docker build --target migrator --tag pace-digitaltwin:${{ github.sha }}-migrator .
-
-      - name: Build PDF worker container without publishing
-        run: docker build --target pdf-worker --tag pace-digitaltwin:${{ github.sha }}-pdf-worker .
+          echo "checks=${CHECKS} container=${CONTAINER}"
+          [[ "${CHECKS}" == "success" && "${CONTAINER}" == "success" ]]
