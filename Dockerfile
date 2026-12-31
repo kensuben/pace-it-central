@@ -22,8 +22,8 @@ FROM dependencies AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
-RUN npm run db:generate
-RUN npm run build
+# `prebuild` generates the Prisma client. The webpack cache is never reused here, so keep it out of the layer.
+RUN npm run build && rm -rf .next/cache
 
 FROM migrator-dependencies AS migrator
 WORKDIR /app
