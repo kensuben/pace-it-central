@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { DeviceLinksSnapshot } from "@/server/soc/deviceReconciliationService";
 
-import { linuxInstallCommand, windowsInstallCommand } from "./enrollCommands";
+import { linuxInstallCommand, linuxInstallScript, windowsInstallCommand } from "./enrollCommands";
 
 const FIELD = "h-11 w-full rounded-xl border bg-background px-3 text-sm";
 
@@ -111,7 +111,30 @@ export function LinkModal({
   );
 }
 
-function CommandBlock({ title, command, hint }: { title: string; command: string | null; hint: string }) {
+function downloadShellScript(filename: string, rawScript: string) {
+  const lf = rawScript.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const blob = new Blob([lf], { type: "text/x-shellscript;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function CommandBlock({
+  title,
+  command,
+  hint,
+  download,
+}: {
+  title: string;
+  command: string | null;
+  hint: string;
+  download?: { filename: string; content: string | null };
+}) {
   const [status, setStatus] = useState("");
   async function copy(text: string) {
     try {
@@ -121,16 +144,34 @@ function CommandBlock({ title, command, hint }: { title: string; command: string
       setStatus("Copy failed: select the text manually");
     }
   }
+  const canDownload = Boolean(download?.content);
   return (
     <section className="space-y-2">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-semibold">{title}</h3>
-        {command && (
-          <Button onClick={() => void copy(command)} size="sm" type="button" variant="outline">
-            {status || "Copy"}
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {canDownload && download?.content && (
+            <Button
+              onClick={() => downloadShellScript(download.filename, download.content!)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Download .sh
+            </Button>
+          )}
+          {command && (
+            <Button onClick={() => void copy(command)} size="sm" type="button" variant="outline">
+              {status || "Copy"}
+            </Button>
+          )}
+        </div>
       </div>
+      {canDownload && download && (
+        <p className="text-xs text-muted-foreground">
+          Run: <code className="font-mono text-foreground">sudo bash {download.filename}</code> · Do not open and re-save this file in a Windows text editor (must keep LF line endings).
+        </p>
+      )}
       {command ? (
         <pre className="overflow-x-auto rounded-xl border bg-background p-3 text-xs">{command}</pre>
       ) : (
@@ -165,6 +206,10 @@ export function EnrollModal({
         </div>
         <CommandBlock
           command={linuxInstallCommand(host, version)}
+          download={{
+            filename: "pace-wazuh-agent.sh",
+            content: linuxInstallScript(host, version),
+          }}
           hint="Enter a valid Manager host (and a full x.y.z version, or leave it empty)."
           title="Ubuntu / Debian"
         />
