@@ -174,7 +174,7 @@ export async function suggestRemediation(request: RemediationRequest, kevCves: r
   if (!config?.knowledgeModel) {
     throw new LlmError("LLM_NOT_CONFIGURED", "Set the knowledge workspace in Admin > Settings > Multi-LLM AI.");
   }
-  const { data, provider, model } = await generateJsonWithLlm(buildRemediationPrompt(request, kevCves), adviceSchema, {
+  const { data, provider, model, durationMs } = await generateJsonWithLlm(buildRemediationPrompt(request, kevCves), adviceSchema, {
     config: { ...config, model: config.knowledgeModel },
     system: SYSTEM,
   });
@@ -186,5 +186,5 @@ export async function suggestRemediation(request: RemediationRequest, kevCves: r
       return { action, command: removed ? null : command, commandRemoved: removed };
     }),
   };
-  return { advice, provider, model };
+  return { advice, provider, model, durationMs };
 }

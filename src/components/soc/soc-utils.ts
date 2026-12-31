@@ -170,3 +170,14 @@ export function coveredTactics(
 ): Set<string> {
   return new Set(tactics.filter((t): t is string => Boolean(t?.trim())));
 }
+
+/** Formats milliseconds as `7.7s` below 60s and `1m 05s` from 60s upward (`59960` -> `1m 00s`). */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const roundedTenths = Math.round(ms / 100);
+  if (roundedTenths < 600) {
+    return `${(roundedTenths / 10).toFixed(1)}s`;
+  }
+  const totalSeconds = Math.round(ms / 1000);
+  return `${Math.floor(totalSeconds / 60)}m ${String(totalSeconds % 60).padStart(2, "0")}s`;
+}
