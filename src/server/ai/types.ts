@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { textLines, toList, toText } from "./lenient";
+
 export const LLM_PROVIDERS = ["ANTHROPIC", "GEMINI", "OPENAI_COMPAT"] as const;
 export type LlmProviderType = (typeof LLM_PROVIDERS)[number];
 
@@ -78,26 +80,24 @@ export interface TriageInput {
   context: Record<string, unknown> | null;
 }
 
-const textList = z.array(z.string().max(1000)).max(20).default([]);
+const textList = textLines(20);
 
 export const analysisSchema = z.object({
-  summary: z.string().min(1).max(4000),
-  riskLevel: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]),
-  riskScore: z.number().min(0).max(100).transform(Math.round),
-  threats: z
-    .array(
-      z.object({
-        name: z.string().max(300),
-        mitreId: z
-          .string()
-          .regex(/^T\d{4}(\.\d{3})?$/)
-          .nullish()
-          .catch(null),
-        description: z.string().max(1000).default(""),
-      }),
-    )
-    .max(20)
-    .default([]),
+  summary: z.unknown().optional().transform((value) => toText(value).slice(0, 4000)).pipe(z.string().min(1)),
+  riskLevel: z.preprocess((value) => toText(value).toUpperCase(), z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"])),
+  riskScore: z
+    .preprocess((value) => (typeof value === "string" ? Number.parseFloat(value) : value), z.number().min(0).max(100))
+    .transform(Math.round),
+  threats: z.unknown().optional().transform((value) =>
+    toList(value)
+      .map((item) => {
+        const threat = (item && typeof item === "object" ? item : { name: item }) as Record<string, unknown>;
+        const mitreId = /\bT\d{4}(?:\.\d{3})?\b/.exec(toText(threat.mitreId))?.[0] ?? null;
+        return { name: toText(threat.name).slice(0, 300), mitreId, description: toText(threat.description).slice(0, 1000) };
+      })
+      .filter((threat) => threat.name || threat.description)
+      .slice(0, 20),
+  ),
   insights: textList,
   recommendations: textList,
 });

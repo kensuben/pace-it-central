@@ -4,6 +4,7 @@ import { Sparkles } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import type { EvidenceStats } from "@/server/ai/evidence";
 import type { AiAnalysis } from "@/server/ai/types";
 
 import { errorMessage, mitreTechniqueUrl, sendJson } from "./soc-utils";
@@ -17,6 +18,7 @@ export function AiAnalysisPanel({ request }: { request: AnalyzeRequest }) {
   const [result, setResult] = useState<{
     analysis: AiAnalysis;
     model: string;
+    evidence: EvidenceStats | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +35,7 @@ export function AiAnalysisPanel({ request }: { request: AnalyzeRequest }) {
       setResult({
         analysis: data,
         model: [meta.provider, meta.model].filter(Boolean).join(" · "),
+        evidence: (meta.evidence as EvidenceStats | undefined) ?? null,
       });
     } catch (failure) {
       setError(errorMessage(failure));
@@ -53,6 +56,12 @@ export function AiAnalysisPanel({ request }: { request: AnalyzeRequest }) {
         <Sparkles size={15} />
         {busy ? "Analyzing…" : result ? "Analyze again" : "Analyze with AI"}
       </Button>
+      {result?.evidence && (
+        <p className="text-xs text-muted-foreground">
+          Read {result.evidence.covered} of {result.evidence.received} events ({result.evidence.groups} distinct).
+          {result.evidence.covered < result.evidence.received && " The rest did not fit the model: narrow the search to include them."}
+        </p>
+      )}
       {result && (
         <AnalysisView analysis={result.analysis} model={result.model} />
       )}
