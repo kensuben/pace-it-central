@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -362,57 +362,69 @@ describe.skipIf(!isLinux)("bash syntax and metrics-collector runtime checks (Lin
       await withCollectorFixtures(async ({ binDir, procDir, keysPath, envPath }) => {
         const run = (strict: string, overrides: Record<string, string>) => {
           writeFileSync(path.join(procDir, "stat"), "cpu  100 0 100 800 0 0 0 0\n");
-          return spawnSync("bash", [scriptPath], {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              PATH: `${binDir}:${process.env.PATH ?? ""}`,
-              PROC_ROOT: procDir,
-              WAZUH_CLIENT_KEYS: keysPath,
-              PACE_METRICS_ENV: envPath,
-              PACE_METRICS_STRICT: strict,
-              ...overrides,
-            },
+          // Async on purpose: spawnSync would block the event loop, so the HTTP server above could never answer.
+          return new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+            const child = spawn("bash", [scriptPath], {
+              stdio: ["ignore", "ignore", "pipe"],
+              env: {
+                ...process.env,
+                NO_PROXY: "127.0.0.1",
+                no_proxy: "127.0.0.1",
+                PATH: `${binDir}:${process.env.PATH ?? ""}`,
+                PROC_ROOT: procDir,
+                WAZUH_CLIENT_KEYS: keysPath,
+                PACE_METRICS_ENV: envPath,
+                PACE_METRICS_STRICT: strict,
+                ...overrides,
+              },
+            });
+            let stderr = "";
+            child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+            child.on("error", reject);
+            child.on("close", (status) => resolve({ status, stderr }));
           });
         };
 
         // Strict HTTP 201 -> 0
         responseCode = 201;
-        expect(run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken }).status).toBe(0);
+        expect((await run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken })).status).toBe(0);
 
         // Strict HTTP 401 -> non-zero, no token or response body leaked
         responseCode = 401;
-        const r401 = run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
+        const r401 = await run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
         expect(r401.status).not.toBe(0);
+        // The exact code proves the server answered; a timeout would also be non-zero.
+        expect(r401.stderr).toContain("HTTP 401");
         expect(r401.stderr).not.toContain(fakeToken);
         expect(r401.stderr).not.toContain("SENSITIVE_BODY_SHOULD_NOT_PRINT");
         // Non-strict HTTP 401 -> 0
-        expect(run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken }).status).toBe(0);
+        expect((await run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken })).status).toBe(0);
 
         // Strict HTTP 302 -> non-zero
         responseCode = 302;
-        const r302 = run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
+        const r302 = await run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
         expect(r302.status).not.toBe(0);
+        expect(r302.stderr).toContain("HTTP 302");
         // Non-strict HTTP 302 -> 0
-        expect(run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken }).status).toBe(0);
+        expect((await run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken })).status).toBe(0);
 
         // Missing URL / token
-        const rNoUrl = run("1", { PACE_METRICS_URL: "", PACE_METRICS_TOKEN: fakeToken });
+        const rNoUrl = await run("1", { PACE_METRICS_URL: "", PACE_METRICS_TOKEN: fakeToken });
         expect(rNoUrl.status).not.toBe(0);
         expect(rNoUrl.stderr.trim().length).toBeGreaterThan(0);
-        expect(run("0", { PACE_METRICS_URL: "", PACE_METRICS_TOKEN: fakeToken }).status).toBe(0);
+        expect((await run("0", { PACE_METRICS_URL: "", PACE_METRICS_TOKEN: fakeToken })).status).toBe(0);
 
-        const rNoTok = run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: "" });
+        const rNoTok = await run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: "" });
         expect(rNoTok.status).not.toBe(0);
         expect(rNoTok.stderr.trim().length).toBeGreaterThan(0);
-        expect(run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: "" }).status).toBe(0);
+        expect((await run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: "" })).status).toBe(0);
 
         // Empty client.keys: strict exits non-zero WITH message; non-strict exits 0
         writeFileSync(keysPath, "");
-        const rEmptyStrict = run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
+        const rEmptyStrict = await run("1", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
         expect(rEmptyStrict.status).not.toBe(0);
         expect(rEmptyStrict.stderr.trim().length).toBeGreaterThan(0);
-        const rEmptyNonStrict = run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
+        const rEmptyNonStrict = await run("0", { PACE_METRICS_URL: url, PACE_METRICS_TOKEN: fakeToken });
         expect(rEmptyNonStrict.status).toBe(0);
       });
     } finally {
