@@ -860,7 +860,6 @@ function DeployAgentPanel({
   const options = {
     agentName: trimmedName || undefined,
     group: trimmedGroup || undefined,
-    enrollmentToken: isV5 ? trimmedToken || undefined : undefined,
     gpgFingerprint: gpgFingerprint.trim() || WAZUH_OFFICIAL_GPG_FPR,
   };
 
@@ -897,7 +896,7 @@ function DeployAgentPanel({
       });
       if (res.data.token?.token) {
         setEnrollmentToken(res.data.token.token);
-        setMintMsg("Minted enrollment token and injected it into the commands below. Copy it now — Wazuh only returns the raw token once.");
+        setMintMsg("Minted enrollment token. Copy it now — Wazuh only returns the raw token once.");
       } else {
         setMintMsg("Enrollment token created.");
       }
@@ -942,7 +941,6 @@ function DeployAgentPanel({
   const metricsOptions = metricsCollector
     ? {
         ingestUrl: metricsCollector.ingestUrl,
-        ingestToken: embedMetricsToken ? metricsCollector.ingestToken : undefined,
       }
     : undefined;
 

@@ -77,36 +77,69 @@ printf 'SOC_METRICS {"soc_metrics":{"hostname":"%s","cpu":%s,"memory":%s,"storag
 PACE_METRICS_URL="${PACE_METRICS_URL:-$(read_env_key PACE_METRICS_URL)}"
 PACE_METRICS_TOKEN="${PACE_METRICS_TOKEN:-$(read_env_key PACE_METRICS_TOKEN)}"
 CLIENT_KEYS="${WAZUH_CLIENT_KEYS:-/var/ossec/etc/client.keys}"
+STRICT="${PACE_METRICS_STRICT:-0}"
 
 agent_id=""
 agent_name=""
 if [ -r "$CLIENT_KEYS" ]; then
-  read -r agent_id agent_name _ < <(awk 'NF >= 2 { print $1, $2; exit }' "$CLIENT_KEYS" || true)
+  read -r agent_id agent_name _ < <(awk 'NF >= 2 { print $1, $2; exit }' "$CLIENT_KEYS" || true) || true
 fi
 agent_id="$(printf '%s' "${agent_id:-}" | tr -cd '0-9')"
 agent_name="$(printf '%s' "${agent_name:-}" | tr -d '\000-\037\177')"
 agent_name="${agent_name//\\/\\\\}"
 agent_name="${agent_name//\"/\\\"}"
 
-if [ -n "$PACE_METRICS_URL" ] && [ -n "$PACE_METRICS_TOKEN" ] && [ -n "$agent_id" ] && command -v curl >/dev/null 2>&1; then
-  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  payload="$(printf '{"agentId":"%s","agentName":"%s","hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}' \
-    "$agent_id" "$agent_name" "$host" "$cpu" "$memory" "$storage" "$ts")"
-  curl_tls_args=()
-  case "$PACE_METRICS_URL" in
-    https://*) curl_tls_args=(--proto '=https' --proto-redir '=https' --tlsv1.2) ;;
-  esac
-  if [ "${PACE_METRICS_STRICT:-0}" = "1" ]; then
-    curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 10 -X POST \
-      -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
-      -H "Content-Type: application/json" \
-      --data-binary "$payload" \
-      "$PACE_METRICS_URL" >/dev/null
-  else
-    curl -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 5 -X POST \
-      -H "Authorization: Bearer ${PACE_METRICS_TOKEN}" \
-      -H "Content-Type: application/json" \
-      --data-binary "$payload" \
-      "$PACE_METRICS_URL" >/dev/null 2>&1 || true
+if [ -z "$PACE_METRICS_URL" ]; then
+  if [ "$STRICT" = "1" ]; then
+    echo "metrics-collector: PACE_METRICS_URL is missing or unreadable" >&2
+    exit 1
   fi
+  exit 0
+fi
+if [ -z "$PACE_METRICS_TOKEN" ]; then
+  if [ "$STRICT" = "1" ]; then
+    echo "metrics-collector: PACE_METRICS_TOKEN is missing or unreadable" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [ -z "$agent_id" ]; then
+  if [ "$STRICT" = "1" ]; then
+    echo "metrics-collector: agent ID is missing or client.keys is empty" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if ! command -v curl >/dev/null 2>&1; then
+  if [ "$STRICT" = "1" ]; then
+    echo "metrics-collector: curl is not installed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+payload="$(printf '{"agentId":"%s","agentName":"%s","hostname":"%s","cpu":%s,"memory":%s,"storage":%s,"timestamp":"%s"}' \
+  "$agent_id" "$agent_name" "$host" "$cpu" "$memory" "$storage" "$ts")"
+curl_tls_args=()
+case "$PACE_METRICS_URL" in
+  https://*) curl_tls_args=(--proto '=https' --proto-redir '=https' --tlsv1.2) ;;
+esac
+
+if [ "$STRICT" = "1" ]; then
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$PACE_METRICS_TOKEN" |
+    curl -K - -sS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 10 -o /dev/null -w '%{http_code}' -X POST \
+      -H "Content-Type: application/json" --data-binary "$payload" "$PACE_METRICS_URL")" || code="000"
+  case "$code" in
+    2[0-9][0-9]) ;;
+    *)
+      echo "metrics-collector: push failed (HTTP ${code})" >&2
+      exit 1
+      ;;
+  esac
+else
+  printf 'header = "Authorization: Bearer %s"\n' "$PACE_METRICS_TOKEN" |
+    curl -K - -fsS ${curl_tls_args[@]+"${curl_tls_args[@]}"} -m 5 -X POST \
+      -H "Content-Type: application/json" --data-binary "$payload" \
+      "$PACE_METRICS_URL" >/dev/null 2>&1 || true
 fi

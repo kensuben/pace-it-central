@@ -43,3 +43,9 @@ Add inside `<ossec_config>` in `/var/ossec/etc/ossec.conf`, then `sudo systemctl
   <timeout>30</timeout>
 </wodle>
 ```
+
+## Patching hosts running an older metrics collector
+
+Hosts already enrolled with an older `metrics-collector.sh` / `pace-metrics.service` only need **Step 2** re-run (no need to reinstall `wazuh-agent`). This updates the collector script to send the bearer token via `curl -K -` stdin and enables `PACE_METRICS_STRICT=1` on the systemd service.
+
+Note: after patching, any temporary network outage or non-`2xx` response from PACE IT Central will mark `pace-metrics.service` as `failed` until the next successful 60-second run.
